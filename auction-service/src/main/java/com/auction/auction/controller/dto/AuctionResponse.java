@@ -9,7 +9,7 @@ import lombok.NoArgsConstructor;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
-import java.time.ZoneOffset;
+import java.time.ZoneId;
 
 @Data
 @Builder
@@ -33,8 +33,11 @@ public class AuctionResponse {
     public static AuctionResponse fromEntity(Auction auction) {
         long remaining = 0L;
         if (auction.getEndTime() != null) {
+            // start_time / end_time are wall-clock times in the zone this service runs in:
+            // the scheduler compares them with LocalDateTime.now(). Reading them as UTC put
+            // the countdown out by the zone offset on any machine that is not on UTC.
             long now = System.currentTimeMillis() / 1000L;
-            long end = auction.getEndTime().toEpochSecond(ZoneOffset.UTC);
+            long end = auction.getEndTime().atZone(ZoneId.systemDefault()).toEpochSecond();
             remaining = Math.max(0L, end - now);
         }
         return AuctionResponse.builder()

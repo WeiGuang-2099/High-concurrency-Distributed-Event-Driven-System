@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 import {
   Typography,
+  Button,
   Card,
   Row,
   Col,
@@ -19,6 +20,7 @@ import CountdownTimer from '@/components/auction/CountdownTimer';
 import BidHistoryList from '@/components/auction/BidHistoryList';
 import BidForm from '@/components/auction/BidForm';
 import { useStompSubscription } from '@/hooks/useStompSubscription';
+import { useAuthStore } from '@/store/authStore';
 
 const { Title, Paragraph, Text } = Typography;
 
@@ -47,6 +49,8 @@ export default function AuctionDetailPage() {
   const { id } = useParams<{ id: string }>();
   const auctionId = id!;
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
+  const myUserId = useAuthStore((state) => state.user?.id);
 
   // Local state for real-time bid history prepend.
   const [liveBids, setLiveBids] = useState<BidHistoryItem[]>([]);
@@ -229,16 +233,30 @@ export default function AuctionDetailPage() {
 
           {auction.status !== 'ACTIVE' && (
             <Card style={{ marginTop: 24 }}>
-              <Result
-                status="info"
-                title={
-                  auction.status === 'PENDING'
-                    ? 'This auction has not started yet.'
-                    : auction.status === 'SETTLED'
-                      ? `Auction won by user #${auction.winnerId ?? 'N/A'}`
-                      : 'This auction is no longer active.'
-                }
-              />
+              {auction.status === 'SETTLED' && auction.winnerId != null && auction.winnerId === myUserId ? (
+                // Settlement creates the winner's order; it is paid from My Orders.
+                <Result
+                  status="success"
+                  title="You won this auction"
+                  subTitle="Your order for the winning bid is waiting in My Orders."
+                  extra={
+                    <Button type="primary" onClick={() => navigate('/profile')}>
+                      Go to My Orders
+                    </Button>
+                  }
+                />
+              ) : (
+                <Result
+                  status="info"
+                  title={
+                    auction.status === 'PENDING'
+                      ? 'This auction has not started yet.'
+                      : auction.status === 'SETTLED'
+                        ? `Auction won by user #${auction.winnerId ?? 'N/A'}`
+                        : 'This auction is no longer active.'
+                  }
+                />
+              )}
             </Card>
           )}
         </Col>

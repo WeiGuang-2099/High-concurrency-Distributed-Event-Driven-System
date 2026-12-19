@@ -8,6 +8,7 @@ interface FormValues {
   eventId: number;
   ticketType: string;
   totalQuantity: number;
+  price: number;
 }
 
 /**
@@ -25,6 +26,7 @@ export default function CreateTicketPage() {
         eventId: values.eventId,
         ticketType: values.ticketType,
         totalQuantity: values.totalQuantity,
+        price: values.price,
       }),
     onSuccess: (stock) => {
       message.success(`Created ${stock.totalQuantity} "${stock.ticketType}" tickets!`);
@@ -69,6 +71,14 @@ export default function CreateTicketPage() {
             rules={[{ required: true, message: 'Please enter quantity' }]}
           >
             <InputNumber min={1} style={{ width: '100%' }} placeholder="e.g. 100" />
+          </Form.Item>
+
+          <Form.Item
+            name="price"
+            label="Price per Ticket ($)"
+            rules={[{ required: true, message: 'Please enter a price' }]}
+          >
+            <InputNumber prefix="$" min={0.01} precision={2} style={{ width: '100%' }} placeholder="e.g. 89.00" />
           </Form.Item>
 
           <Form.Item>

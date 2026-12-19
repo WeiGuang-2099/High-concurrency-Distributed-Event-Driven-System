@@ -6,6 +6,8 @@ CREATE TABLE IF NOT EXISTS `ticket_stock` (
     `id` BIGINT NOT NULL AUTO_INCREMENT,
     `event_id` BIGINT NOT NULL,
     `ticket_type` VARCHAR(50) NOT NULL,
+    -- Price of one ticket of this type. The purchase page multiplies it by the quantity.
+    `price` DECIMAL(10, 2) NOT NULL,
     `total_quantity` INT NOT NULL,
     `reserved_quantity` INT NOT NULL DEFAULT 0,
     `sold_quantity` INT NOT NULL DEFAULT 0,

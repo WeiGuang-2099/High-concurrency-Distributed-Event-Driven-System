@@ -28,6 +28,7 @@ import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.math.BigDecimal;
 import java.util.Arrays;
 import java.util.List;
 
@@ -39,6 +40,8 @@ import static org.mockito.Mockito.*;
 @ExtendWith(MockitoExtension.class)
 @DisplayName("TicketStockService - 票务防超卖核心逻辑")
 class TicketStockServiceImplTest {
+
+    private static final BigDecimal PRICE = new BigDecimal("120.00");
 
     @Mock private StringRedisTemplate redis;
     @Mock private DefaultRedisScript<List> reserveTicketScript;
@@ -203,7 +206,7 @@ class TicketStockServiceImplTest {
             when(redis.execute(eq(reserveTicketScript), anyList(), any(Object[].class)))
                     .thenReturn(Arrays.asList(1L, "OK"));
 
-            TicketStock stock = new TicketStock(1L, 100L, "VIP", 100, 0, 0, 0, null, null);
+            TicketStock stock = new TicketStock(1L, 100L, "VIP", PRICE, 100, 0, 0, 0, null, null);
             when(stockMapper.findByEventIdAndTicketType(100L, "VIP")).thenReturn(stock);
 
             doAnswer(invocation -> {
@@ -312,7 +315,7 @@ class TicketStockServiceImplTest {
             reservation.setQuantity(2);
             reservation.setStatus(ReservationStatus.PENDING);
 
-            TicketStock stock = new TicketStock(10L, 100L, "VIP", 100, 5, 0, 0, null, null);
+            TicketStock stock = new TicketStock(10L, 100L, "VIP", PRICE, 100, 5, 0, 0, null, null);
 
             when(reservationMapper.findByIdAndUserId(1L, 1L)).thenReturn(reservation);
             when(stockMapper.selectById(10L)).thenReturn(stock);
@@ -349,7 +352,7 @@ class TicketStockServiceImplTest {
             reservation.setQuantity(2);
             reservation.setStatus(ReservationStatus.PENDING);
 
-            TicketStock stock = new TicketStock(10L, 100L, "VIP", 100, 5, 0, 0, null, null);
+            TicketStock stock = new TicketStock(10L, 100L, "VIP", PRICE, 100, 5, 0, 0, null, null);
 
             when(reservationMapper.findByIdAndUserId(1L, 1L)).thenReturn(reservation);
             when(stockMapper.selectById(10L)).thenReturn(stock);
@@ -380,10 +383,13 @@ class TicketStockServiceImplTest {
             request.setEventId(100L);
             request.setTicketType("VIP");
             request.setTotalQuantity(500);
+            request.setPrice(new BigDecimal("89.50"));
 
+            TicketStock[] inserted = new TicketStock[1];
             doAnswer(invocation -> {
                 TicketStock stock = invocation.getArgument(0);
                 stock.setId(1L);
+                inserted[0] = stock;
                 return 1;
             }).when(stockMapper).insert(any(TicketStock.class));
 
@@ -401,6 +407,9 @@ class TicketStockServiceImplTest {
             assertThat(response.getAvailableQuantity()).isEqualTo(500);
             assertThat(response.getReservedQuantity()).isEqualTo(0);
             assertThat(response.getSoldQuantity()).isEqualTo(0);
+            // The price the admin set is what is stored and what a buyer is shown.
+            assertThat(inserted[0].getPrice()).isEqualByComparingTo("89.50");
+            assertThat(response.getPrice()).isEqualByComparingTo("89.50");
 
             verify(vo).set("stock:100:VIP", "500");
 
@@ -417,6 +426,7 @@ class TicketStockServiceImplTest {
             request.setEventId(100L);
             request.setTicketType("GA");
             request.setTotalQuantity(1000);
+            request.setPrice(PRICE);
 
             doAnswer(invocation -> {
                 TicketStock stock = invocation.getArgument(0);
@@ -446,8 +456,8 @@ class TicketStockServiceImplTest {
         @Test
         @DisplayName("正常查询 - 返回所有票种库存")
         void getStockByEvent_success() {
-            TicketStock stock1 = new TicketStock(1L, 100L, "VIP", 100, 30, 20, 0, null, null);
-            TicketStock stock2 = new TicketStock(2L, 100L, "GA", 500, 100, 50, 0, null, null);
+            TicketStock stock1 = new TicketStock(1L, 100L, "VIP", new BigDecimal("250.00"), 100, 30, 20, 0, null, null);
+            TicketStock stock2 = new TicketStock(2L, 100L, "GA", new BigDecimal("89.50"), 500, 100, 50, 0, null, null);
 
             when(stockMapper.findByEventId(100L)).thenReturn(Arrays.asList(stock1, stock2));
 
@@ -458,6 +468,8 @@ class TicketStockServiceImplTest {
             assertThat(result.get(0).getAvailableQuantity()).isEqualTo(50);
             // GA: 500 - 100 - 50 = 350
             assertThat(result.get(1).getAvailableQuantity()).isEqualTo(350);
+            assertThat(result.get(0).getPrice()).isEqualByComparingTo("250.00");
+            assertThat(result.get(1).getPrice()).isEqualByComparingTo("89.50");
         }
 
         @Test
@@ -473,7 +485,7 @@ class TicketStockServiceImplTest {
         @Test
         @DisplayName("可用数量为负数时 - 返回0而不是负数")
         void getStockByEvent_negativeAvailableClamped() {
-            TicketStock stock = new TicketStock(1L, 100L, "VIP", 100, 60, 50, 0, null, null);
+            TicketStock stock = new TicketStock(1L, 100L, "VIP", PRICE, 100, 60, 50, 0, null, null);
             // available = 100 - 60 - 50 = -10 -> should be 0
 
             when(stockMapper.findByEventId(100L)).thenReturn(List.of(stock));
@@ -493,7 +505,7 @@ class TicketStockServiceImplTest {
         @Test
         @DisplayName("正常结算预留 - 有库存时成功")
         void settleReserve_success() {
-            TicketStock stock = new TicketStock(1L, 100L, "VIP", 100, 10, 0, 0, null, null);
+            TicketStock stock = new TicketStock(1L, 100L, "VIP", PRICE, 100, 10, 0, 0, null, null);
 
             when(stockMapper.selectById(1L)).thenReturn(stock);
             when(stockMapper.incrementReservedIfAvailable(1L, 1)).thenReturn(1);
@@ -513,7 +525,7 @@ class TicketStockServiceImplTest {
         @Test
         @DisplayName("库存不足 - 抛出400异常")
         void settleReserve_outOfStock_throws400() {
-            TicketStock stock = new TicketStock(1L, 100L, "VIP", 100, 95, 5, 0, null, null);
+            TicketStock stock = new TicketStock(1L, 100L, "VIP", PRICE, 100, 95, 5, 0, null, null);
             // available = 100 - 95 - 5 = 0
 
             when(stockMapper.selectById(1L)).thenReturn(stock);
@@ -528,7 +540,7 @@ class TicketStockServiceImplTest {
         void settleReserve_concurrentDepletion_throws400() {
             // Read shows 1 available, but a concurrent settle takes it before our UPDATE:
             // the guarded increment matches 0 rows and the reserve must fail, not oversell.
-            TicketStock stock = new TicketStock(1L, 100L, "VIP", 100, 99, 0, 0, null, null);
+            TicketStock stock = new TicketStock(1L, 100L, "VIP", PRICE, 100, 99, 0, 0, null, null);
 
             when(stockMapper.selectById(1L)).thenReturn(stock);
             when(stockMapper.incrementReservedIfAvailable(1L, 1)).thenReturn(0);

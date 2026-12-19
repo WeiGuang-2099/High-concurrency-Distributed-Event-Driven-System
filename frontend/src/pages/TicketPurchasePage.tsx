@@ -6,7 +6,8 @@ import { getStockByEvent, reserve } from '@/api/ticket';
 import { createOrder } from '@/api/order';
 import TicketCard from '@/components/ticket/TicketCard';
 import { useStompSubscription } from '@/hooks/useStompSubscription';
-import type { StockReservedEvent, StockReleasedEvent } from '@/types';
+import { ticketTotal } from '@/lib/money';
+import type { StockReservedEvent, StockReleasedEvent, TicketStock } from '@/types';
 
 const { Title } = Typography;
 
@@ -33,18 +34,28 @@ export default function TicketPurchasePage() {
     enabled: !!eventId,
   });
 
-  // Reserve -> Create Order flow.
-  const reserveMutation = useMutation({
-    mutationFn: (params: { ticketType: string; quantity: number }) =>
-      reserve({ eventId: Number(eventId), ticketType: params.ticketType, quantity: params.quantity }),
-    onSuccess: async (reservation) => {
-      // After reservation, create an order and navigate to payment.
-      const order = await createOrder({
-        reservationId: reservation.reservationId,
-        amount: 0, // backend will compute; amount may be required by validation
+  // Reserve -> create order -> payment page. Both calls are one mutation, so the Buy button
+  // stays busy until the order exists and a failure of either one ends up in the same place.
+  const purchaseMutation = useMutation({
+    mutationFn: async (params: { stock: TicketStock; quantity: number }) => {
+      const reservation = await reserve({
+        eventId: params.stock.eventId,
+        ticketType: params.stock.ticketType,
+        quantity: params.quantity,
       });
-      message.success('Reservation created! Redirecting to payment...');
+      // The order service takes the amount from the request (it does not price the
+      // reservation itself yet), so it has to be the listed price times the quantity.
+      return createOrder({
+        reservationId: reservation.reservationId,
+        amount: ticketTotal(params.stock.price, params.quantity),
+      });
+    },
+    onSuccess: (order) => {
+      message.success('Tickets reserved. Redirecting to payment...');
       navigate(`/orders/${order.id}/pay`);
+    },
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ['tickets', eventId] });
     },
   });
 
@@ -97,10 +108,8 @@ export default function TicketPurchasePage() {
           <Col key={stock.stockId} xs={24} sm={12} md={8}>
             <TicketCard
               stock={stock}
-              onBuy={(ticketType, quantity) =>
-                reserveMutation.mutate({ ticketType, quantity })
-              }
-              loading={reserveMutation.isPending}
+              onBuy={(quantity) => purchaseMutation.mutate({ stock, quantity })}
+              loading={purchaseMutation.isPending}
             />
           </Col>
         ))}

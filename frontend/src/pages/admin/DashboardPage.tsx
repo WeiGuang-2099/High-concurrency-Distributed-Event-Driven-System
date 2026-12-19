@@ -1,22 +1,17 @@
 import { Card, Col, Row, Statistic, Typography, Skeleton } from 'antd';
-import {
-  CrownOutlined,
-  ThunderboltOutlined,
-  ShoppingCartOutlined,
-  DollarOutlined,
-} from '@ant-design/icons';
+import { CrownOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
 import { getHotAuctions } from '@/api/auction';
-import { listOrders } from '@/api/order';
-import type { Auction, Order } from '@/types';
+import type { Auction } from '@/types';
 
 const { Title } = Typography;
 
 /**
- * Admin dashboard: shows summary statistics.
+ * Admin dashboard: what can be told from the open auctions on the home page list.
  *
- * Note: the backend does not yet expose a dedicated aggregation endpoint,
- * so we derive stats from existing list endpoints (best-effort for demo).
+ * There is no aggregation endpoint and no way for an admin to list other people's orders
+ * (GET /api/orders returns the caller's own), so there are no order or revenue figures here:
+ * the two that used to be shown were the admin's own orders under a platform-wide label.
  */
 export default function DashboardPage() {
   const { data: auctions, isLoading: auctionsLoading } = useQuery({
@@ -24,23 +19,10 @@ export default function DashboardPage() {
     queryFn: getHotAuctions,
   });
 
-  const { data: ordersPage, isLoading: ordersLoading } = useQuery({
-    queryKey: ['orders', 'admin-dashboard'],
-    queryFn: () => listOrders(1, 100),
-  });
-
   const activeAuctions = (auctions ?? []).filter((a: Auction) => a.status === 'ACTIVE').length;
-  const totalBids = (auctions ?? []).reduce(
-    (sum: number, a: Auction) => sum + (a.currentHighestBid ? 1 : 0),
-    0,
-  );
-  const orders = ordersPage?.content ?? [];
-  const totalOrders = orders.length;
-  const totalRevenue = orders
-    .filter((o: Order) => o.status === 'PAID')
-    .reduce((sum: number, o: Order) => sum + o.amount, 0);
+  const auctionsWithBids = (auctions ?? []).filter((a: Auction) => a.currentHighestBid).length;
 
-  if (auctionsLoading || ordersLoading) {
+  if (auctionsLoading) {
     return <Skeleton active paragraph={{ rows: 4 }} />;
   }
 
@@ -61,31 +43,10 @@ export default function DashboardPage() {
         <Col xs={24} sm={12} md={6}>
           <Card>
             <Statistic
-              title="Total Bids"
-              value={totalBids}
+              title="Open Auctions With Bids"
+              value={auctionsWithBids}
               prefix={<ThunderboltOutlined />}
               valueStyle={{ color: '#cf1322' }}
-            />
-          </Card>
-        </Col>
-        <Col xs={24} sm={12} md={6}>
-          <Card>
-            <Statistic
-              title="Total Orders"
-              value={totalOrders}
-              prefix={<ShoppingCartOutlined />}
-              valueStyle={{ color: '#52c41a' }}
-            />
-          </Card>
-        </Col>
-        <Col xs={24} sm={12} md={6}>
-          <Card>
-            <Statistic
-              title="Total Revenue"
-              value={totalRevenue}
-              precision={2}
-              prefix={<DollarOutlined />}
-              valueStyle={{ color: '#722ed1' }}
             />
           </Card>
         </Col>

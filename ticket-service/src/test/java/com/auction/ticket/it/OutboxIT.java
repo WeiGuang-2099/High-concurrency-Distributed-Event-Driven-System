@@ -229,6 +229,7 @@ class OutboxIT {
         create.setEventId(eventId);
         create.setTicketType("VIP");
         create.setTotalQuantity(total);
+        create.setPrice(new java.math.BigDecimal("50.00"));
         ticketStockService.createTicketStock(create);
     }
 

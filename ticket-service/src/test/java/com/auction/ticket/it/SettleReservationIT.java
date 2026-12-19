@@ -70,6 +70,7 @@ class SettleReservationIT extends AbstractTicketServiceIT {
         stock.setEventId(eventId);
         stock.setTicketType("AUCTION");
         stock.setTotalQuantity(total);
+        stock.setPrice(new java.math.BigDecimal("50.00"));
         stock.setReservedQuantity(0);
         stock.setSoldQuantity(0);
         stock.setVersion(0);

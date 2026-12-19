@@ -33,7 +33,19 @@ export interface PageResponse<T> {
 }
 
 /**
- * Spring Data Page wrapper used by order & notification services.
+ * MyBatis-Plus page, as order-service returns it. Pages are 1-based.
+ * Backend: com.baomidou.mybatisplus.extension.plugins.pagination.Page<T>
+ */
+export interface MybatisPage<T> {
+  records: T[];
+  total: number;
+  size: number;
+  current: number;
+  pages: number;
+}
+
+/**
+ * Spring Data Page wrapper used by notification-service.
  */
 export interface SpringPage<T> {
   content: T[];

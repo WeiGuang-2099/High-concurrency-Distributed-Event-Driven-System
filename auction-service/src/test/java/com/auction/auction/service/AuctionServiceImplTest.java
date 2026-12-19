@@ -5,6 +5,7 @@ import com.auction.auction.controller.dto.CreateAuctionRequest;
 import com.auction.auction.controller.dto.PageResponse;
 import com.auction.auction.domain.entity.Auction;
 import com.auction.auction.domain.enums.AuctionStatus;
+import com.auction.common.event.auction.AuctionCreatedEvent;
 import com.auction.common.exception.BusinessException;
 import com.auction.auction.repository.AuctionMapper;
 import com.auction.auction.service.impl.AuctionServiceImpl;
@@ -26,8 +27,11 @@ import org.springframework.test.util.ReflectionTestUtils;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 
 import java.math.BigDecimal;
+import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.Collections;
+import java.util.TimeZone;
 import java.util.concurrent.CompletableFuture;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -88,6 +92,40 @@ class AuctionServiceImplTest {
 
             // Verify event was published
             verify(kafkaTemplate).send(eq("auction-events"), eq("1"), any());
+        }
+
+        @Test
+        @DisplayName("创建事件里的起止时刻 - 与服务所在时区下的起止时间是同一时刻")
+        void createAuction_eventCarriesTheRealStartAndEndInstants() {
+            TimeZone original = TimeZone.getDefault();
+            // Not UTC on purpose: on a UTC machine a wrong conversion and a right one agree.
+            TimeZone.setDefault(TimeZone.getTimeZone("Asia/Kolkata"));
+            try {
+                CreateAuctionRequest request = new CreateAuctionRequest();
+                request.setEventName("Concert Tickets");
+                request.setStartingPrice(new BigDecimal("100.00"));
+                request.setStartTime(LocalDateTime.now().plusMinutes(1));
+                request.setEndTime(LocalDateTime.now().plusMinutes(11));
+
+                doAnswer(invocation -> {
+                    Auction auction = invocation.getArgument(0);
+                    auction.setId(1L);
+                    return 1;
+                }).when(auctionMapper).insert(any(Auction.class));
+
+                auctionService.createAuction(request, 10L);
+
+                ArgumentCaptor<Object> captor = ArgumentCaptor.forClass(Object.class);
+                verify(kafkaTemplate).send(eq("auction-events"), eq("1"), captor.capture());
+                AuctionCreatedEvent event = (AuctionCreatedEvent) captor.getValue();
+                Instant now = Instant.now();
+                assertThat(Duration.between(now, event.getStartTime())).isBetween(
+                        Duration.ofSeconds(50), Duration.ofSeconds(60));
+                assertThat(Duration.between(now, event.getEndTime())).isBetween(
+                        Duration.ofSeconds(650), Duration.ofSeconds(660));
+            } finally {
+                TimeZone.setDefault(original);
+            }
         }
 
         @Test

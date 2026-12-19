@@ -51,6 +51,7 @@ class ConcurrentReserveIT extends AbstractTicketServiceIT {
         create.setEventId(EVENT_ID);
         create.setTicketType(TICKET_TYPE);
         create.setTotalQuantity(TOTAL_STOCK);
+        create.setPrice(new java.math.BigDecimal("50.00"));
         ticketStockService.createTicketStock(create);
 
         AtomicInteger succeeded = new AtomicInteger();

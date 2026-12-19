@@ -247,6 +247,7 @@ public class TicketStockServiceImpl implements TicketStockService {
         TicketStock stock = new TicketStock();
         stock.setEventId(request.getEventId());
         stock.setTicketType(request.getTicketType());
+        stock.setPrice(request.getPrice());
         stock.setTotalQuantity(request.getTotalQuantity());
         stock.setReservedQuantity(0);
         stock.setSoldQuantity(0);
@@ -391,6 +392,7 @@ public class TicketStockServiceImpl implements TicketStockService {
                 .stockId(stock.getId())
                 .eventId(stock.getEventId())
                 .ticketType(stock.getTicketType())
+                .price(stock.getPrice())
                 .totalQuantity(stock.getTotalQuantity())
                 .availableQuantity(Math.max(0, available))
                 .reservedQuantity(stock.getReservedQuantity())

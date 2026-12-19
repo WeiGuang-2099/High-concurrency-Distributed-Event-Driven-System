@@ -24,7 +24,7 @@ import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
-import java.time.ZoneOffset;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -83,8 +83,10 @@ public class AuctionServiceImpl implements AuctionService {
         event.setDescription(auction.getDescription());
         event.setTicketTypeId(auction.getTicketTypeId());
         event.setStartingPrice(auction.getStartingPrice());
-        event.setStartTime(auction.getStartTime().toInstant(ZoneOffset.UTC));
-        event.setEndTime(auction.getEndTime().toInstant(ZoneOffset.UTC));
+        // Same reading of the wall-clock columns as the scheduler and AuctionResponse.
+        ZoneId zone = ZoneId.systemDefault();
+        event.setStartTime(auction.getStartTime().atZone(zone).toInstant());
+        event.setEndTime(auction.getEndTime().atZone(zone).toInstant());
         event.setCreatedBy(createdBy);
         publish(auction.getId(), event);
 

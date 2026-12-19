@@ -9,6 +9,7 @@ import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
 @Data
@@ -23,6 +24,9 @@ public class TicketStock {
     private Long eventId;
 
     private String ticketType;
+
+    /** Price of one ticket of this type. */
+    private BigDecimal price;
 
     private Integer totalQuantity;
 

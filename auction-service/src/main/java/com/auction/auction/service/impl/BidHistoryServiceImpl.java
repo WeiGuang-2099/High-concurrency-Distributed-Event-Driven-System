@@ -9,6 +9,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import org.springframework.stereotype.Service;
 
+import java.time.ZoneOffset;
 import java.util.List;
 
 @Service
@@ -33,7 +34,8 @@ public class BidHistoryServiceImpl implements BidHistoryService {
                         .bidderId(b.getUserId())
                         .bidderUsername(maskUsername(b.getUsername()))
                         .amount(b.getAmount())
-                        .bidTime(b.getBidTime())
+                        // bid.bid_time is UTC wall-clock time (see AuctionEventConsumer).
+                        .bidTime(b.getBidTime() == null ? null : b.getBidTime().toInstant(ZoneOffset.UTC))
                         .build())
                 .toList();
 

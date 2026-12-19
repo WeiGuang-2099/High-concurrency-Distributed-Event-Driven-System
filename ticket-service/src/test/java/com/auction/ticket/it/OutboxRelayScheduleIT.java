@@ -101,6 +101,7 @@ class OutboxRelayScheduleIT {
         create.setEventId(eventId);
         create.setTicketType("VIP");
         create.setTotalQuantity(5);
+        create.setPrice(new java.math.BigDecimal("50.00"));
         ticketStockService.createTicketStock(create);
 
         ReserveRequest request = new ReserveRequest();

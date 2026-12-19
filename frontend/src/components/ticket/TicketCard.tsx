@@ -1,21 +1,24 @@
 import { useState } from 'react';
 import { Card, Button, InputNumber, Typography, Tag, Space } from 'antd';
 import { ShoppingCartOutlined } from '@ant-design/icons';
+import { formatMoney, ticketTotal } from '@/lib/money';
 import type { TicketStock } from '@/types';
 
 interface TicketCardProps {
   stock: TicketStock;
-  onBuy: (ticketType: string, quantity: number) => void;
+  onBuy: (quantity: number) => void;
   loading?: boolean;
 }
 
 /**
  * Ticket purchase card with quantity selector.
- * Shows real-time stock count (updated via WebSocket by parent).
+ * Shows the price, the total for the chosen quantity, and the real-time stock count
+ * (updated via WebSocket by parent).
  */
 export function TicketCard({ stock, onBuy, loading }: TicketCardProps) {
   const [quantity, setQuantity] = useState(1);
   const outOfStock = stock.availableQuantity <= 0;
+  const total = ticketTotal(stock.price, quantity);
 
   return (
     <Card
@@ -27,6 +30,13 @@ export function TicketCard({ stock, onBuy, loading }: TicketCardProps) {
       }
       extra={<Tag color={outOfStock ? 'error' : 'success'}>Event #{stock.eventId}</Tag>}
     >
+      <div style={{ marginBottom: 16 }}>
+        <Typography.Text strong style={{ fontSize: 24 }}>
+          {formatMoney(stock.price)}
+        </Typography.Text>
+        <Typography.Text type="secondary"> per ticket</Typography.Text>
+      </div>
+
       <div style={{ marginBottom: 16 }}>
         <Typography.Text type="secondary">Available: </Typography.Text>
         <Typography.Text strong style={{ fontSize: 18, color: outOfStock ? '#999' : '#52c41a' }}>
@@ -58,9 +68,9 @@ export function TicketCard({ stock, onBuy, loading }: TicketCardProps) {
           icon={<ShoppingCartOutlined />}
           disabled={outOfStock}
           loading={loading}
-          onClick={() => onBuy(stock.ticketType, quantity)}
+          onClick={() => onBuy(quantity)}
         >
-          {outOfStock ? 'Out of Stock' : 'Buy'}
+          {outOfStock ? 'Out of Stock' : `Buy for ${formatMoney(total)}`}
         </Button>
       </Space>
     </Card>

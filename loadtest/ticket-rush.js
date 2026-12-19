@@ -55,7 +55,7 @@ const ADMIN = { 'Content-Type': 'application/json', 'X-User-Id': '1', 'X-Usernam
 export function setup() {
   const eventId = Date.now();
   const r = http.post(`${BASE}/api/admin/tickets`,
-    JSON.stringify({ eventId, ticketType: TYPE, totalQuantity: STOCK }),
+    JSON.stringify({ eventId, ticketType: TYPE, totalQuantity: STOCK, price: 50 }),
     { headers: ADMIN });
   const code = safeCode(r);
   if (code !== 200) throw new Error(`stock create failed (code=${code}): ${r.body}`);

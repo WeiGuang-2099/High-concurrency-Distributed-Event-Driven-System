@@ -70,7 +70,7 @@ export function AuctionCard({ auction }: AuctionCardProps) {
           <div>
             <Text type="secondary">Ends in:</Text>
             <div style={{ marginTop: 4 }}>
-              <CountdownTimer remainingSeconds={auction.remainingSeconds} />
+              <CountdownTimer remainingSeconds={auction.remainingSeconds} endTime={auction.endTime} />
             </div>
           </div>
         )}
