@@ -74,7 +74,7 @@ export function setup() {
 
   const eventId = stamp;
   const r = http.post(`${TICKET}/api/admin/tickets`,
-    JSON.stringify({ eventId, ticketType: TYPE, totalQuantity: STOCK }),
+    JSON.stringify({ eventId, ticketType: TYPE, totalQuantity: STOCK, price: 50 }),
     { headers: ADMIN });
   if (safeCode(r) !== 200) throw new Error(`stock create failed: ${r.status} ${r.body}`);
   console.log(`setup: eventId=${eventId} stock=${STOCK} gateway=${GW}`);

@@ -10,10 +10,11 @@ const { Title, Text } = Typography;
 
 const STATUS_TAG_COLOR: Record<OrderStatus, string> = {
   CREATED: 'orange',
+  PAYING: 'blue',
   PAID: 'green',
+  COMPLETED: 'green',
   CANCELLED: 'red',
-  PAYMENT_PENDING: 'blue',
-  PAYMENT_FAILED: 'red',
+  EXPIRED: 'default',
 };
 
 /**
@@ -69,7 +70,7 @@ export default function ProfilePage() {
       key: 'action',
       render: (_: unknown, record: Order) => (
         <Button type="link" onClick={() => navigate(`/orders/${record.id}/pay`)}>
-          View
+          {record.status === 'CREATED' ? 'Pay' : 'View'}
         </Button>
       ),
     },
@@ -90,11 +91,11 @@ export default function ProfilePage() {
                 <Table<Order>
                   rowKey="id"
                   columns={orderColumns}
-                  dataSource={ordersPage?.content}
+                  dataSource={ordersPage?.records}
                   loading={isLoading}
                   pagination={{
                     current: page,
-                    total: ordersPage?.totalElements ?? 0,
+                    total: ordersPage?.total ?? 0,
                     pageSize: 10,
                     onChange: (p) => setPage(p),
                   }}

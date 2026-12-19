@@ -4,15 +4,17 @@ import { CheckCircleOutlined, CloseCircleOutlined } from '@ant-design/icons';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { getOrder, payOrder } from '@/api/order';
 import { message } from 'antd';
+import type { OrderStatus } from '@/types';
 
 const { Title } = Typography;
 
-const STATUS_COLOR: Record<string, string> = {
+const STATUS_COLOR: Record<OrderStatus, string> = {
   CREATED: 'orange',
+  PAYING: 'blue',
   PAID: 'green',
+  COMPLETED: 'green',
   CANCELLED: 'red',
-  PAYMENT_PENDING: 'blue',
-  PAYMENT_FAILED: 'red',
+  EXPIRED: 'red',
 };
 
 /**
@@ -32,8 +34,16 @@ export default function OrderPayPage() {
 
   const payMutation = useMutation({
     mutationFn: () => payOrder(id!),
-    onSuccess: () => {
-      message.success('Payment successful!');
+    onSuccess: (result) => {
+      // A 200 only means the request was handled. The mock provider declines some payments
+      // and hands the order back as CREATED, to be paid again.
+      if (result.paymentStatus === 'SUCCESS') {
+        message.success('Payment successful!');
+      } else if (result.paymentStatus === 'FAILED') {
+        message.error('The payment was declined. Nothing was charged, please try again.');
+      } else {
+        message.info(result.message);
+      }
       queryClient.invalidateQueries({ queryKey: ['order', id] });
       queryClient.invalidateQueries({ queryKey: ['orders'] });
     },
@@ -47,8 +57,8 @@ export default function OrderPayPage() {
     );
   }
 
-  // Payment success state.
-  if (order.status === 'PAID') {
+  // Payment success state. A paid order passes through PAID and rests at COMPLETED.
+  if (order.status === 'PAID' || order.status === 'COMPLETED') {
     return (
       <div style={{ padding: 24 }}>
         <Result
@@ -69,20 +79,21 @@ export default function OrderPayPage() {
     );
   }
 
-  // Cancelled / failed state.
-  if (order.status === 'CANCELLED' || order.status === 'PAYMENT_FAILED') {
+  // Closed without payment. Such an order cannot be paid any more, so there is no retry.
+  if (order.status === 'CANCELLED' || order.status === 'EXPIRED') {
     return (
       <div style={{ padding: 24 }}>
         <Result
           icon={<CloseCircleOutlined style={{ color: '#ff4d4f' }} />}
           status="error"
-          title={order.status === 'CANCELLED' ? 'Order Cancelled' : 'Payment Failed'}
-          subTitle={`Order #${order.id} - ${order.status}`}
+          title={order.status === 'CANCELLED' ? 'Order Cancelled' : 'Order Expired'}
+          subTitle={
+            order.status === 'CANCELLED'
+              ? `Order #${order.id} was cancelled.`
+              : `Order #${order.id} was not paid in time.`
+          }
           extra={[
-            <Button type="primary" key="retry" onClick={() => payMutation.mutate()}>
-              Retry Payment
-            </Button>,
-            <Button key="home" onClick={() => navigate('/')}>
+            <Button type="primary" key="home" onClick={() => navigate('/')}>
               Back to Home
             </Button>,
           ]}
@@ -106,7 +117,7 @@ export default function OrderPayPage() {
             </Typography.Text>
           </Descriptions.Item>
           <Descriptions.Item label="Status">
-            <Typography.Text style={{ color: STATUS_COLOR[order.status] || 'default' }}>
+            <Typography.Text style={{ color: STATUS_COLOR[order.status] }}>
               {order.status}
             </Typography.Text>
           </Descriptions.Item>
@@ -120,7 +131,7 @@ export default function OrderPayPage() {
             <Button
               type="primary"
               size="large"
-              loading={payMutation.isPending}
+              loading={payMutation.isPending || order.status === 'PAYING'}
               onClick={() => payMutation.mutate()}
             >
               Pay Now (${order.amount.toFixed(2)})

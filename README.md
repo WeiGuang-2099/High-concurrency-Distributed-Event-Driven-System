@@ -202,6 +202,7 @@ moves to "Holds" only when a test that fails without the fix is in the repositor
 | Timed-out reservations give their stock back | Holds | `StockReleaseTimeoutIT` |
 | Per-user rate limit on the reserve and bid routes | Holds | `GatewayRateLimitIT` (including the two ways around the limiter that used to work), k6 `gateway-rate-limit.js` |
 | Through the gateway, only the listed (method, path) pairs reach a service; service-to-service endpoints, reservation confirm and the benchmark endpoint do not | Holds at the gateway. The service ports themselves trust any caller (see below) | `GatewayAllowListIT` |
+| A user can go the whole way through the gateway: register, buy a ticket at its listed price and pay, bid, win, pay, and be notified at each step | Holds, with one step missing: the auction winner's ticket is never issued (see below) | `scripts/golden-path.mjs`, run by hand against a running stack, not in CI. It reports the missing step as a known gap |
 | The highest accepted bid wins the auction | **Does not hold yet** | none |
 | A failed settlement is retried until it succeeds | **Does not hold yet** | `SettlementSagaIT` covers the compensation call only |
 | A payment takes effect exactly once | **Does not hold yet** | unit tests only |
@@ -217,10 +218,23 @@ Known gaps, found in a full review of this codebase and not fixed yet:
 - **Stock paths other than the main reserve.** The reserve `UPDATE` in MySQL has no availability
   guard of its own and relies on Redis having decided; and the settlement reserve does not debit
   Redis.
-- **Ticket price is supplied by the client.** `POST /api/orders` takes the amount from the
-  request and does not check the reservation it names. The gateway no longer routes reservation
-  confirm, so a ticket cannot be had with no order at all, but it can be had for any positive
-  amount.
+- **An auction win is never turned into an issued ticket.** Settlement reserves the lot's ticket
+  and creates the winner's order, but that order does not carry the reservation, so paying it
+  confirms nothing: the lot stays `reserved` and never becomes `sold`. Buying a ticket directly
+  does not have this problem. `scripts/golden-path.mjs` checks for it on every run and will fail
+  the day it starts working, as a reminder to move this line.
+- **The order amount is supplied by the client.** A ticket type now has a stored price, and the
+  purchase page sends price times quantity. But `POST /api/orders` still takes the amount from
+  the request and does not compare it with the reservation it names. The gateway no longer
+  routes reservation confirm, so a ticket cannot be had with no order at all, but a client that
+  skips the page can have it for any positive amount.
+- **Auction times carry no zone.** `startTime` and `endTime` travel as local date-times and the
+  auction service reads them in its JVM's zone. A browser in another zone would create and
+  display auctions shifted by the difference. Everything has run on one machine so far; a
+  deployment has to pin the zone or move the API to instants. Bid times are instants already.
+- **No page lists the events with tickets on sale.** `/tickets/{eventId}` is reached by URL
+  (the seed script prints the ones it creates). The admin dashboard shows auction figures only:
+  there is no endpoint that lets an admin read other users' orders.
 - **Service ports trust their caller.** The gateway is the only place identity is checked. A
   service believes `X-User-Id` from anyone who can reach its port, and the internal endpoints
   need no header at all. Only the network keeps a client away from them, and this project has
@@ -320,6 +334,41 @@ npm install
 npm run dev
 ```
 
+### Check the Golden Path and Load Demo Data
+
+With the infrastructure and the services up (the frontend is not needed for the first one):
+
+```bash
+# end-to-end smoke test through the gateway, about half a minute; exits non-zero on a failure
+node scripts/golden-path.mjs
+# seven open auctions with bids on them and two events with tickets on sale
+node scripts/seed-demo.mjs
+```
+
+`golden-path.mjs` plays three users and the admin through both journeys (buy a ticket and pay;
+bid, win and pay), checks the stock counters, the orders, the notifications and the WebSocket
+bid pushes, and prints one line per step. A step marked `gap` is a known defect listed under
+[Known Gaps](#guarantees-evidence-and-known-gaps); it does not fail the run. Each run creates
+its own users, event and auction, so it can be repeated on a database that already has data.
+
+`seed-demo.mjs` goes through the same public API as the admin pages. Its auctions are timed
+from the moment it runs: the first closes after about four minutes, so there is a settlement to
+watch, and the last after two days. It prints the URLs to open and does nothing while a
+previous round is still open (`--again` starts another round anyway).
+
+Both scripts need Node 18+ and no `npm install`; the WebSocket check needs Node 22+ and is
+skipped with a note on older versions. They read `GATEWAY_URL`, `ADMIN_USERNAME` and
+`ADMIN_PASSWORD` from the environment and default to the local stack and the seeded admin.
+
+A MySQL volume created before ticket types had a price lacks the `ticket_stock.price` column,
+because the init scripts only run on an empty volume. Either start over with
+`docker-compose down -v`, or keep the data and add the column:
+
+```sql
+ALTER TABLE ticket_db.ticket_stock
+  ADD COLUMN price DECIMAL(10, 2) NOT NULL DEFAULT 0.00 AFTER ticket_type;
+```
+
 ### Access Points
 
 | Service | URL |
@@ -394,7 +443,7 @@ All API responses use a unified envelope:
 | POST | `/reserve` | Reserve tickets (atomic Lua deduction) | Required |
 | POST | `/{reservationId}/confirm` | Confirm reservation | Not routed. order-service calls it after payment |
 | DELETE | `/{reservationId}` | Cancel reservation | Not routed. order-service calls it; a client cancels the order instead |
-| POST | `/api/admin/tickets` (full path) | Create ticket stock | Admin |
+| POST | `/api/admin/tickets` (full path) | Create a ticket type for an event: name, quantity and price per ticket | Admin |
 
 ### Order Service (`/api/orders`)
 
@@ -434,7 +483,7 @@ JWT is checked on the STOMP `CONNECT` frame.
 
 ### Unit Tests
 
-209 unit tests across 6 services, all passing. The count is what JUnit reports, so each case
+217 unit tests across 6 services, all passing. The count is what JUnit reports, so each case
 of a parameterised test counts once; most of the gateway's are of that kind (one case per path
 shape).
 
@@ -443,11 +492,13 @@ shape).
 | user-service | `UserServiceImplTest` | 15 | Register, login (success/invalid credentials), profile, update, logout, token blacklist |
 | auction-service | `BidServiceImplTest` | 5 | Bid acceptance/rejection (Lua), outbox stream passed as a KEY with the bid context |
 | auction-service | `BidOutboxRelayTest` | 5 | Event construction from outbox entries, ids derived from the stream id (replay must dedupe), no ack when the send fails |
-| auction-service | `AuctionServiceImplTest` | 8 | Auction creation, validation, listing, detail retrieval |
-| auction-service | `BidHistoryServiceImplTest` | 8 | Username masking (6 length cases), bid history query |
+| auction-service | `AuctionServiceImplTest` | 9 | Auction creation, validation, listing, detail retrieval; the created event carries the real start and end instants |
+| auction-service | `AuctionResponseTest` | 2 | Time left is measured in the zone the service reads its dates in (run in a non-UTC zone) |
+| auction-service | `BidHistoryServiceImplTest` | 9 | Username masking (6 length cases), bid history query, bid time returned as an instant |
 | auction-service | `SettlementServiceTest` | 5 | Saga success, compensation on order failure, no compensation on reserve failure, original error preserved |
 | auction-service | `AuctionStateWarmerTest` | 4 | Rebuilding Redis bidding state from MySQL on startup |
-| ticket-service | `TicketStockServiceImplTest` | 22 | Reserve (success/out-of-stock/not-found/not-ready), confirm, cancel, settle, stock calculation |
+| ticket-service | `TicketStockServiceImplTest` | 22 | Reserve (success/out-of-stock/not-found/not-ready), confirm, cancel, settle, stock calculation, price stored and returned |
+| ticket-service | `CreateTicketRequestValidationTest` | 4 | A ticket type needs a price that is positive and fits the column |
 | order-service | `OrderServiceImplTest` | 30 | Create, pay (success/failure/idempotent/CAS), cancel, expire, state machine transitions |
 | event-store-service | `EventStoreConsumerTest` | 3 | Append failure propagates (retry/DLT), never ack-and-drop |
 | event-store-service | `ProjectionErrorHandlingTest` | 8 | Each projection: a write failure must propagate and must not ack |
@@ -503,6 +554,14 @@ mvn verify          # unit + integration (needs Docker)
 mvn verify -DskipITs
 ```
 
+### End-to-End Smoke Test
+
+`node scripts/golden-path.mjs` drives a running stack through the gateway: 21 steps over
+registration, a ticket purchase and a full auction, each checked from the outside (HTTP answers,
+stock counters, orders, notifications, WebSocket pushes). It is not part of `mvn verify` and
+not in CI, since it needs all nine services up. See
+[Check the Golden Path and Load Demo Data](#check-the-golden-path-and-load-demo-data).
+
 ### Load Tests (k6)
 
 Both hot write paths are benchmarked end-to-end with k6 — **zero oversell under 200 concurrent VUs** on ticket reserve (plus an optimistic-vs-pessimistic comparison), and **thousands of bids/s with zero lost bids** on the auction-bid path. Headline numbers are in [Performance & Load Testing](#performance--load-testing); full report in [loadtest/REPORT.md](loadtest/REPORT.md) — including why the bid throughput is quoted as a range and how a suspected 30% regression turned out to be measurement noise.
@@ -526,7 +585,7 @@ k6 run --local-ips=127.0.0.2,127.0.0.3,127.0.0.4,127.0.0.5 -e ITERATIONS=20000 -
 | P5 | Event log (MongoDB append-only, CQRS projections, replay) | Done |
 | P6 | Frontend (React SPA, WebSocket notifications) | Done |
 | P7 | Observability (distributed tracing, structured logging, rate limiting) | Micrometer+Brave+Zipkin tracing, structured JSON logging to ELK, and gateway per-user rate limiting (Spring Cloud Gateway RequestRateLimiter + Redis token bucket) done; Kibana dashboards pending |
-| P8 | Testing (unit, integration, K6 load tests) | Done — 209 unit tests + 202 Testcontainers integration tests (`mvn verify`) + k6 load tests (zero oversell, optimistic-vs-pessimistic, gateway rate limiting, auction-bid throughput with no-lost-bids invariant) |
+| P8 | Testing (unit, integration, K6 load tests) | Done — 217 unit tests + 202 Testcontainers integration tests (`mvn verify`) + an end-to-end smoke script (`scripts/golden-path.mjs`) + k6 load tests (zero oversell, optimistic-vs-pessimistic, gateway rate limiting, auction-bid throughput with no-lost-bids invariant) |
 | P9 | README, architecture decision records, demo guide | This README + [8 ADRs](docs/adr/); rendered diagrams and demo guide pending |
 | P10 | Event durability (transactional outbox) | Bid path done (Redis Stream, [ADR-0005](docs/adr/0005-redis-stream-outbox-for-bid-durability.md)); ticket path done (MySQL table, [ADR-0007](docs/adr/0007-transactional-outbox-for-mysql-backed-paths.md)); **order and auction lifecycle events still publish after their MySQL write and keep the dual-write gap** |
 | P11 | Cloud deployment (AWS, Terraform) | Not started |
@@ -540,3 +599,5 @@ All credentials below are demo defaults for local development only:
 | MySQL | root | root |
 | MongoDB | root | root |
 | RabbitMQ | guest | guest |
+| The application, admin role (created by `deploy/mysql/init/01-user-db.sql`) | admin | admin123 |
+| The application, demo bidders (created by `scripts/seed-demo.mjs`) | alice, ben, chloe | demo-pass-2026 |

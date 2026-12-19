@@ -1,5 +1,5 @@
 import { get, post } from './client';
-import type { CreateOrderRequest, Order, PayResponse, SpringPage } from '@/types';
+import type { CreateOrderRequest, MybatisPage, Order, PayResponse } from '@/types';
 
 /**
  * POST /api/orders
@@ -18,8 +18,8 @@ export function getOrder(id: number | string): Promise<Order> {
 /**
  * GET /api/orders?page=&size=
  */
-export function listOrders(page = 1, size = 10): Promise<SpringPage<Order>> {
-  return get<SpringPage<Order>>('/api/orders', { page, size });
+export function listOrders(page = 1, size = 10): Promise<MybatisPage<Order>> {
+  return get<MybatisPage<Order>>('/api/orders', { page, size });
 }
 
 /**

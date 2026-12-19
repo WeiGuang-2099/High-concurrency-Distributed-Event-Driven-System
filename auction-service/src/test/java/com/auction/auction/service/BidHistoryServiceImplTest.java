@@ -106,6 +106,29 @@ class BidHistoryServiceImplTest {
     class ListBidsTest {
 
         @Test
+        @DisplayName("出价时间 - 作为带时区的时刻返回，浏览器才能换算成本地时间")
+        void listBids_returnsBidTimeAsAnInstant() {
+            Bid bid = new Bid();
+            bid.setId(1L);
+            bid.setAuctionId(100L);
+            bid.setUserId(1L);
+            bid.setUsername("alice");
+            bid.setAmount(new BigDecimal("150.00"));
+            // bid.bid_time holds UTC wall-clock time: AuctionEventConsumer writes it that way.
+            bid.setBidTime(LocalDateTime.of(2026, 1, 1, 12, 0, 0));
+
+            Page<Bid> mockPage = new Page<>(1, 20);
+            mockPage.setRecords(Collections.singletonList(bid));
+            mockPage.setTotal(1);
+            when(bidMapper.selectPage(any(Page.class), any())).thenReturn(mockPage);
+
+            PageResponse<BidHistoryItem> response = bidHistoryService.listBids(100L, 0, 20);
+
+            Object bidTime = response.getItems().get(0).getBidTime();
+            assertThat(bidTime).isEqualTo(java.time.Instant.parse("2026-01-01T12:00:00Z"));
+        }
+
+        @Test
         @DisplayName("正常查询 - 返回脱敏后的用户名")
         void listBids_success() {
             Bid bid1 = new Bid();

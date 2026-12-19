@@ -7,6 +7,8 @@ export interface TicketStock {
   stockId: number;
   eventId: number;
   ticketType: string;
+  /** Price of one ticket. */
+  price: number;
   totalQuantity: number;
   availableQuantity: number;
   reservedQuantity: number;
@@ -17,6 +19,7 @@ export interface CreateTicketRequest {
   eventId: number;
   ticketType: string;
   totalQuantity: number;
+  price: number;
 }
 
 export interface ReserveRequest {
