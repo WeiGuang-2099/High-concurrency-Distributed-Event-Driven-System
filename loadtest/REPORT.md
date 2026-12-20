@@ -2,8 +2,8 @@
 
 Tool: [k6](https://k6.io) v2.0.0. Scenarios 1-3 benchmark the ticket reserve (flash-sale) path
 against `ticket-service` directly on `:8082`; Scenario 4 proves the gateway per-user rate
-limiter (through the gateway, by design); Scenario 5 benchmarks the auction-bid path against
-`auction-service` directly on `:8081`. Service benchmarks inject the `X-User-*` headers the
+limiter (through the gateway, by design); Scenarios 5, 6 and 8 drive the auction-bid path against
+`auction-service` directly on `:8081`, and 8 ends the auction while the bids are coming in. Service benchmarks inject the `X-User-*` headers the
 gateway normally adds — hitting the service directly isolates it under test (no gateway, JWT,
 or other JVMs competing for CPU), the correct setup for a benchmark.
 
@@ -298,6 +298,76 @@ and both crossed the script's latency thresholds on the oversell burst. The mach
 2 GB of RAM free and the service ran with a 768 MB heap cap; which of the two accounts for the
 gap was not investigated. Compare rows within a session, never across.
 
+## Scenario 8 — Closing an auction in the middle of a rush
+
+Run 2026-12-20 (k6 v2.4.0), for the change that reads the winner from Redis in the step that
+closes the auction ([ADR-0009](../docs/adr/0009-winner-from-the-closing-snapshot.md)).
+
+Scenarios 5 and 6 prove that an accepted bid is not lost, on an auction that stays open for two
+hours. They cannot say who wins, because their auction never ends. `auction-close.js` creates an
+auction that lives about 12 seconds, lets 100 bidders raise on it until the service turns them
+away, and then compares the recorded winner with the bids the clients were answered 201 for.
+Amounts are `start + 0.01 x attempt number` and every attempt has its own bidder id, so a winner
+id names one bid exactly.
+
+auction-service ran in isolation as in Scenario 5, with `loadtest/settlement-stub.mjs` standing
+in for ticket-service and order-service so that settling the lot had something to call. Both
+builds in one session, two runs each, each leg on a fresh start:
+
+| | before (`c44bff1`), run 1 | before, run 2 | after, run 1 | after, run 2 |
+|---|---|---|---|---|
+| bids answered 201 before the close | 1,087 | 1,901 | 1,722 | 2,383 |
+| highest amount answered 201 | 146.84 | 176.79 | 210.65 | 258.87 |
+| **the lot went for** | **125.14** | **130.86** | **210.65** | **258.87** |
+| **highest accepted bid wins** | **FAIL** | **FAIL** | **PASS** | **PASS** |
+| bids refused once closed | 2,096 | 2,285 | 2,334 | 2,403 |
+| accepted after a bidder had been refused | 0 | 0 | 0 | 0 |
+| accepted (201) vs rows in MySQL afterwards | 1,087 / 1,087 | 1,901 / 1,901 | 1,722 / 1,722 | 2,383 / 2,383 |
+
+**The old build sold the lot to a bid that had been overtaken thousands of attempts earlier,
+and reported nothing.** In run 1 the winning bid was attempt 2,514 and the last accepted one
+was attempt 4,684. The stub was asked to create an order for 125.14. No error, no log line, and
+no bid was lost: every one of the 1,087 accepted bids reached the `bid` table within the next
+half minute. They were simply not there yet when the close asked. Redis was accepting 100 to
+200 bids a second and the consumer that writes the rows was not keeping up: the highest row it
+had written by the close came from about half way through the rush in run 1, and from attempt
+3,086 of 7,679 in run 2. The old close read the highest row it could see.
+
+After the fix the close script returns the highest bid Redis holds in the same step that stops
+bidding, and the winner's bid was the highest amount any client had been told 201 for, both
+times. The later rows then agree with it.
+
+**How the check is made.** The run fails (non-zero exit) on a comparison in `teardown()` between
+the winner and the highest bid row once the rows have drained. A second comparison is printed
+after the k6 summary, between the winner and the highest amount this client was answered 201
+for. That one needs nothing from MySQL and is the stronger of the two, but k6 does not let
+`handleSummary()` fail a run, so it has to be read. Both said the same thing in all four runs.
+
+**Did anything on the bid path get slower?** The request path is unchanged apart from a
+validation annotation on the amount (it must fit `DECIMAL(10, 2)`). Scenario 5's parameters
+(`VUS=200, ITERATIONS=20000`), alternating builds (old, new, old, new), each on a fresh start:
+
+| build | runs | bids/s | p95 |
+|---|---|---|---|
+| before (`c44bff1`) | 2 | 889 / 1,077 | 373 / 298 ms |
+| after | 2 | 1,015 / 1,164 | 332 / 261 ms |
+
+The ranges overlap and each build got faster from its first run to its second, which is the
+machine and not the code. Two more runs, taken straight after each build's close runs on the
+same start, gave 701 (before) and 1,853 (after). They are not like for like and show how wide
+this machine's spread is on the day. All six bid runs passed the no-lost-bids and convergence
+checks.
+
+**One finding outside the change.** In the first leg 15 bid requests were answered 500: the
+Redis client's 200 ms command timeout fired (13 inside one second, 2 in the next run). No other
+leg had any. A bid that times out this way may still have been applied by Redis, so it can
+count, and even win, without its bidder ever seeing 201. It did not decide either result above,
+but it is a real property of the bid path and is listed in the README's known gaps.
+
+As in Scenario 7, every number here is far below Scenarios 5 and 6 (about 1,000 bids/s against
+2,400 to 3,560). The service ran with a 768 MB heap cap and the machine had between 1.6 and
+3.5 GB of RAM free. Compare rows within a session, never across.
+
 ## Reproduce
 
 First start infra (Docker) and launch ticket-service **with the required flags** from
@@ -327,6 +397,14 @@ k6 run loadtest/gateway-rate-limit.js
 #     --eureka.client.enabled=false --spring.cloud.config.enabled=false
 # (--local-ips works around the Tomcat-closes-on-4xx port exhaustion, see Scenario 5)
 k6 run --local-ips=127.0.0.2,127.0.0.3,127.0.0.4,127.0.0.5 -e ITERATIONS=20000 -e VUS=200 loadtest/auction-bid.js
+
+# closing an auction mid-rush (Scenario 8) - auction-service as above, plus a stub for the two
+# services the settlement calls and two flags that point the service at it:
+#   node loadtest/settlement-stub.mjs 18090
+#   java -jar auction-service/target/auction-service-1.0.0-SNAPSHOT.jar <the flags above> \
+#     "--spring.cloud.discovery.client.simple.instances.ticket-service[0].uri=http://127.0.0.1:18090" \
+#     "--spring.cloud.discovery.client.simple.instances.order-service[0].uri=http://127.0.0.1:18090"
+k6 run --local-ips=127.0.0.2,127.0.0.3,127.0.0.4,127.0.0.5 -e VUS=100 -e LIFE_SECONDS=12 loadtest/auction-close.js
 ```
 
 > The Scenario 1-3 runs above were re-verified on 2026-06-26 (k6 v2.0.0) — zero oversell, zero
