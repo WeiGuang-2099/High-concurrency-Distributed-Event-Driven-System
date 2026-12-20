@@ -16,11 +16,10 @@ public interface TicketStockMapper extends BaseMapper<TicketStock> {
     @Select("SELECT * FROM ticket_stock WHERE event_id = #{eventId} AND ticket_type = #{ticketType}")
     TicketStock findByEventIdAndTicketType(@Param("eventId") Long eventId, @Param("ticketType") String ticketType);
 
-    @Update("UPDATE ticket_stock SET reserved_quantity = reserved_quantity + #{quantity}, version = version + 1 WHERE id = #{id}")
-    int incrementReserved(@Param("id") Long id, @Param("quantity") int quantity);
-
-    // Guarded variant for paths where MySQL itself is the concurrency arbiter (no Redis
-    // in front): the WHERE clause makes check-and-reserve a single atomic statement.
+    // The only statement that takes stock. The WHERE clause makes check-and-reserve one atomic
+    // statement, so it holds whether or not Redis has already admitted the request and whether
+    // or not Redis was right. Returns 0 when the row does not have the units: callers must
+    // treat that as "out of stock", never ignore it. There is deliberately no unguarded variant.
     @Update("UPDATE ticket_stock SET reserved_quantity = reserved_quantity + #{quantity}, version = version + 1 " +
             "WHERE id = #{id} AND total_quantity - reserved_quantity - sold_quantity >= #{quantity}")
     int incrementReservedIfAvailable(@Param("id") Long id, @Param("quantity") int quantity);

@@ -75,58 +75,19 @@ public class TicketStockServiceImpl implements TicketStockService {
     }
 
     @Override
-    @SuppressWarnings("unchecked")
     @Transactional
     public ReserveResponse reserve(Long userId, ReserveRequest request) {
-        if (!ready.get()) {
-            throw new BusinessException(503, "Service is initializing, please retry");
-        }
+        requireReady();
 
         final String stockKey = RedisKeys.stock(request.getEventId(), request.getTicketType());
         final int requestedQuantity = request.getQuantity();
 
-        List<Object> result;
-        try {
-            result = (List<Object>) redis.execute(
-                    reserveTicketScript,
-                    List.of(stockKey),
-                    String.valueOf(requestedQuantity));
-        } catch (Exception e) {
-            log.error("Redis execution failed for stock key={}", stockKey, e);
-            throw new BusinessException(500, "Stock service unavailable");
-        }
-
-        if (result == null || result.size() < 2) {
-            throw new BusinessException(500, "Stock evaluation failed");
-        }
-
-        long okFlag = ((Number) result.get(0)).longValue();
-        if (okFlag != 1L) {
-            String code = (String) result.get(1);
-            if ("OUT_OF_STOCK".equals(code)) {
-                throw new BusinessException(400, "Out of stock");
-            }
-            throw new BusinessException(404, "Ticket stock not found");
-        }
-
-        // Redis deducted successfully. If the MySQL transaction below fails and rolls back,
-        // we MUST compensate Redis (Spring transactions do not cover Redis operations).
-        // Register a rollback hook BEFORE doing MySQL work so any failure path is covered.
-        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-            @Override
-            public void afterCompletion(int status) {
-                if (status != TransactionSynchronization.STATUS_COMMITTED) {
-                    log.warn("MySQL tx rolled back after Redis deduction; compensating Redis: key={}, qty={}",
-                            stockKey, requestedQuantity);
-                    rollbackRedis(stockKey, requestedQuantity);
-                }
-            }
-        });
+        takeFromRedis(stockKey, requestedQuantity);
 
         TicketStock stock = stockMapper.findByEventIdAndTicketType(
                 request.getEventId(), request.getTicketType());
         if (stock == null) {
-            // rollbackRedis will be triggered by afterCompletion(ROLLED_BACK) above
+            // The rollback hook registered by takeFromRedis gives the units back.
             throw new BusinessException(404, "Ticket stock not found");
         }
 
@@ -138,7 +99,7 @@ public class TicketStockServiceImpl implements TicketStockService {
         reservation.setExpireAt(LocalDateTime.now().plusMinutes(RESERVATION_TIMEOUT_MINUTES));
         reservationMapper.insert(reservation);
 
-        stockMapper.incrementReserved(stock.getId(), requestedQuantity);
+        takeFromMySql(stock.getId(), stockKey, requestedQuantity);
 
         final Long reservationId = reservation.getId();
         // In the transaction, not afterCommit: the event row must commit with the
@@ -194,7 +155,16 @@ public class TicketStockServiceImpl implements TicketStockService {
         if (rows == 0) {
             throw new BusinessException(409, "Reservation status changed, please retry");
         }
-        stockMapper.decrementReservedAndIncrementSold(reservation.getStockId(), reservation.getQuantity());
+        int stockRows = stockMapper.decrementReservedAndIncrementSold(
+                reservation.getStockId(), reservation.getQuantity());
+        if (stockRows == 0) {
+            // A PENDING reservation means the row is holding its units. If it is not, marking
+            // the reservation CONFIRMED anyway would issue a ticket that sold_quantity never
+            // counted. Fail instead: the exception rolls the status change back.
+            log.error("Stock row does not hold the units of a PENDING reservation: reservationId={}, stockId={}, qty={}",
+                    reservationId, reservation.getStockId(), reservation.getQuantity());
+            throw new BusinessException(500, "Stock record is inconsistent");
+        }
 
         eventProducer.publishStockConfirmed(reservationId, userId);
         log.info("Confirmed reservation id={}, userId={}", reservationId, userId);
@@ -265,20 +235,24 @@ public class TicketStockServiceImpl implements TicketStockService {
         return toStockResponse(stock);
     }
 
+    /**
+     * Reserves the auction winner's ticket. It takes stock the same way {@link #reserve} does,
+     * Redis first and then the guarded UPDATE, because a ticket type can be both an auction lot
+     * and on general sale: if settlement took its ticket from MySQL alone, Redis would go on
+     * offering it to buyers.
+     */
     @Override
     @Transactional
     public Long settleReserve(Long ticketTypeId, Long userId, int quantity) {
+        requireReady();
+
         TicketStock stock = stockMapper.selectById(ticketTypeId);
         if (stock == null) {
             throw new BusinessException(404, "Ticket stock not found");
         }
 
-        // Fast-fail on an obviously depleted read; the guarded UPDATE below is the
-        // authoritative check (read-then-act alone would be a concurrent oversell window).
-        int available = stock.getTotalQuantity() - stock.getReservedQuantity() - stock.getSoldQuantity();
-        if (available < quantity) {
-            throw new BusinessException(400, "Out of stock");
-        }
+        final String stockKey = RedisKeys.stock(stock.getEventId(), stock.getTicketType());
+        takeFromRedis(stockKey, quantity);
 
         Reservation reservation = new Reservation();
         reservation.setStockId(stock.getId());
@@ -288,11 +262,7 @@ public class TicketStockServiceImpl implements TicketStockService {
         reservation.setExpireAt(LocalDateTime.now().plusMinutes(RESERVATION_TIMEOUT_MINUTES));
         reservationMapper.insert(reservation);
 
-        int rows = stockMapper.incrementReservedIfAvailable(stock.getId(), quantity);
-        if (rows == 0) {
-            // Concurrent settle depleted the stock after our read; rollback removes the insert.
-            throw new BusinessException(400, "Out of stock");
-        }
+        takeFromMySql(stock.getId(), stockKey, quantity);
 
         log.info("Settle-reserved {} tickets for stockId={}, userId={}, reservationId={}",
                 quantity, stock.getId(), userId, reservation.getId());
@@ -302,10 +272,10 @@ public class TicketStockServiceImpl implements TicketStockService {
 
     /**
      * Compensation for {@link #settleReserve}: releases a settlement reservation when the
-     * downstream order creation failed. This is MySQL-only on purpose -- settleReserve never
-     * touched Redis (it is a pure MySQL reserve), so compensating Redis here would over-refund
-     * stock. Idempotent via {@code updateStatusIfPending}: a reservation that is already
-     * CANCELLED/CONFIRMED is a no-op, so the saga can retry the release safely.
+     * downstream order creation failed, in both stores, since settleReserve took from both.
+     * Idempotent via {@code updateStatusIfPending}: a reservation that is already
+     * CANCELLED/CONFIRMED is a no-op, so the saga can retry the release safely and Redis is
+     * given the units back exactly once.
      */
     @Override
     @Transactional
@@ -324,6 +294,21 @@ public class TicketStockServiceImpl implements TicketStockService {
         }
 
         stockMapper.decrementReserved(reservation.getStockId(), reservation.getQuantity());
+
+        TicketStock stock = stockMapper.selectById(reservation.getStockId());
+        if (stock != null) {
+            final String stockKey = RedisKeys.stock(stock.getEventId(), stock.getTicketType());
+            final int quantity = reservation.getQuantity();
+            // Redis only after the commit, as in cancel(): giving the units back before a
+            // rollback would leave Redis offering stock that MySQL still holds.
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    rollbackRedis(stockKey, quantity);
+                }
+            });
+        }
+
         log.info("Settle-released reservation id={}, stockId={}, qty={}",
                 reservationId, reservation.getStockId(), reservation.getQuantity());
     }
@@ -331,6 +316,11 @@ public class TicketStockServiceImpl implements TicketStockService {
     // Benchmark-only variant: pure MySQL with SELECT ... FOR UPDATE (no Redis). Both this and
     // the Lua reserve() prevent oversell; this one serializes every concurrent reserve on the
     // stock row's lock for the whole transaction, which is the throughput contrast we measure.
+    //
+    // It leaves the Redis counter alone on purpose, so run it on a ticket type of its own.
+    // After it has been used on a type, Redis over-reports that type: reserve() then admits
+    // requests in Redis that the guarded UPDATE refuses. Nothing is oversold, but every such
+    // request costs a MySQL round trip until the service restarts and re-warms Redis.
     @Override
     @Transactional
     public ReserveResponse reservePessimistic(Long userId, ReserveRequest request) {
@@ -351,7 +341,11 @@ public class TicketStockServiceImpl implements TicketStockService {
         reservation.setStatus(ReservationStatus.PENDING);
         reservation.setExpireAt(LocalDateTime.now().plusMinutes(RESERVATION_TIMEOUT_MINUTES));
         reservationMapper.insert(reservation);
-        stockMapper.incrementReserved(stock.getId(), qty);
+        // The row lock and the check above already make this safe. The guarded UPDATE is used
+        // all the same, so that the service has one statement that takes stock and no other.
+        if (stockMapper.incrementReservedIfAvailable(stock.getId(), qty) == 0) {
+            throw new BusinessException(400, "Out of stock");
+        }
 
         final Long reservationId = reservation.getId();
         eventProducer.publishStockReserved(
@@ -375,6 +369,81 @@ public class TicketStockServiceImpl implements TicketStockService {
                 .quantity(qty)
                 .expireAt(reservation.getExpireAt())
                 .build();
+    }
+
+    /**
+     * Until {@link com.auction.ticket.startup.RedisStockWarmer} has rebuilt the Redis counters
+     * from MySQL they may be missing or left over from an earlier run, so nothing that takes
+     * stock through them may run yet.
+     */
+    private void requireReady() {
+        if (!ready.get()) {
+            throw new BusinessException(503, "Service is initializing, please retry");
+        }
+    }
+
+    /**
+     * First half of taking stock, shared by every path that goes through Redis: the Lua script
+     * checks and decrements the counter atomically, so concurrent requests cannot both be
+     * admitted for the last unit. Throws when Redis refuses.
+     *
+     * <p>A Spring transaction does not cover Redis. So once Redis has given the units, the
+     * caller's transaction is watched, and if it does not commit they are handed back. The hook
+     * is registered here, before any MySQL work, so that every later failure is covered.
+     */
+    @SuppressWarnings("unchecked")
+    private void takeFromRedis(String stockKey, int quantity) {
+        List<Object> result;
+        try {
+            result = (List<Object>) redis.execute(
+                    reserveTicketScript,
+                    List.of(stockKey),
+                    String.valueOf(quantity));
+        } catch (Exception e) {
+            log.error("Redis execution failed for stock key={}", stockKey, e);
+            throw new BusinessException(500, "Stock service unavailable");
+        }
+
+        if (result == null || result.size() < 2) {
+            throw new BusinessException(500, "Stock evaluation failed");
+        }
+
+        long okFlag = ((Number) result.get(0)).longValue();
+        if (okFlag != 1L) {
+            String code = (String) result.get(1);
+            if ("OUT_OF_STOCK".equals(code)) {
+                throw new BusinessException(400, "Out of stock");
+            }
+            throw new BusinessException(404, "Ticket stock not found");
+        }
+
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCompletion(int status) {
+                if (status != TransactionSynchronization.STATUS_COMMITTED) {
+                    log.warn("MySQL tx rolled back after Redis deduction; compensating Redis: key={}, qty={}",
+                            stockKey, quantity);
+                    rollbackRedis(stockKey, quantity);
+                }
+            }
+        });
+    }
+
+    /**
+     * Second half of taking stock, and the one with the last word: the UPDATE matches only
+     * while the row still has the units. Redis has admitted this request already, so a miss
+     * here means the two stores disagree (Redis lost writes in a crash, or stock was taken
+     * without going through Redis). MySQL is the record, so the request is refused. Its
+     * transaction rolls back and the hook from {@link #takeFromRedis} returns what it took;
+     * nothing here tries to repair the Redis counter, which the warmer does on restart.
+     */
+    private void takeFromMySql(Long stockId, String stockKey, int quantity) {
+        int rows = stockMapper.incrementReservedIfAvailable(stockId, quantity);
+        if (rows == 0) {
+            log.error("Redis admitted a reserve that MySQL has no stock for; the two counters disagree: "
+                    + "stockId={}, key={}, qty={}", stockId, stockKey, quantity);
+            throw new BusinessException(400, "Out of stock");
+        }
     }
 
     @SuppressWarnings("unchecked")
