@@ -81,11 +81,14 @@ export default function AuctionDetailPage() {
   }, [auctionId, queryClient]);
 
   // What the server lists replaces what was collected from the socket in the meantime.
-  useEffect(() => {
+  // Starts undefined, not at the current answer, so an answer already cached on mount is taken.
+  const [listedPage, setListedPage] = useState<typeof bidsPage>();
+  if (bidsPage !== listedPage) {
+    setListedPage(bidsPage);
     if (bidsPage?.items) {
       setLiveBids(bidsPage.items);
     }
-  }, [bidsPage]);
+  }
 
   /** Put a bid at the top of the ladder at once, without waiting for the list to be re-read. */
   const showBid = useCallback((bid: BidHistoryItem) => {
