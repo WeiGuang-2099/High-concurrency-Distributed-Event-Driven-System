@@ -1,60 +1,113 @@
-import { Row, Col, Typography, Skeleton, Empty, Button } from 'antd';
+import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { getHotAuctions } from '@/api/auction';
-import AuctionCard from '@/components/auction/AuctionCard';
+import { MAX_AUCTION_PAGE, listAuctions } from '@/api/auction';
+import LotRow from '@/components/auction/LotRow';
+import { useNow } from '@/hooks/useNow';
+import { opensAtOf } from '@/lib/auction';
+import { useAuthStore } from '@/store/authStore';
 
-const { Title } = Typography;
 
 /**
- * Home page: displays a grid of hot auctions with countdown timers.
- * Endpoint: GET /api/auctions/hot
+ * Home page: the lots that are taking bids, the one closing soonest first, then the lots that
+ * have not opened yet.
+ *
+ * Endpoint: GET /api/auctions?page=&size=. It lists every lot whatever its status, so the
+ * closed ones are left out here.
  */
 export default function HomePage() {
-  const { data: auctions, isLoading, isError, refetch } = useQuery({
-    queryKey: ['auctions', 'hot'],
-    queryFn: getHotAuctions,
-    staleTime: 30_000,
+  const isAdmin = useAuthStore((s) => s.isAdmin);
+  const now = useNow();
+
+  const {
+    data: page,
+    dataUpdatedAt,
+    isLoading,
+    isError,
+    refetch,
+  } = useQuery({
+    queryKey: ['auctions', 'list'],
+    queryFn: () => listAuctions(0, MAX_AUCTION_PAGE),
+    // Prices here are not pushed; re-read the list so a row does not sit at an old bid.
+    refetchInterval: 20_000,
   });
 
+  const lots = page?.items;
+  const open = lots
+    ?.filter((a) => a.status === 'ACTIVE')
+    .sort((a, b) => a.remainingSeconds - b.remainingSeconds);
+  const upcoming = lots
+    ?.filter((a) => a.status === 'PENDING')
+    .sort((a, b) => opensAtOf(a, dataUpdatedAt) - opensAtOf(b, dataUpdatedAt));
+
   return (
-    <div style={{ padding: '24px' }}>
-      <Title level={2} style={{ marginBottom: 24 }}>
-        Hot Auctions
-      </Title>
+    <div className="page">
+      <header className="page__head">
+        <h1 className="h1">Open lots</h1>
+        <p className="lede">
+          Each lot goes to the highest bidder when its clock runs out. Pick one to see the bids
+          and place your own.
+        </p>
+      </header>
 
       {isLoading && (
-        <Row gutter={[16, 16]}>
-          {Array.from({ length: 8 }).map((_, i) => (
-            <Col key={i} xs={24} sm={12} md={8} lg={6}>
-              <Skeleton active avatar paragraph={{ rows: 4 }} />
-            </Col>
-          ))}
-        </Row>
+        <p className="waiting" aria-busy="true">
+          Fetching the lots
+        </p>
       )}
 
       {isError && (
-        <Empty
-          description="Failed to load auctions"
-          style={{ marginTop: 48 }}
-        >
-          <Button type="primary" onClick={() => refetch()}>
-            Retry
-          </Button>
-        </Empty>
+        <div className="notice notice--alert">
+          <p className="notice__title">The lots could not be loaded</p>
+          <p>The auction service did not answer. It may still be starting.</p>
+          <div className="actions">
+            <button type="button" className="btn" onClick={() => refetch()}>
+              Try again
+            </button>
+          </div>
+        </div>
       )}
 
-      {auctions && auctions.length === 0 && (
-        <Empty description="No active auctions right now" style={{ marginTop: 48 }} />
+      {open && open.length === 0 && (
+        <div className="notice">
+          <p className="notice__title">No lots are open right now</p>
+          <p>
+            {upcoming && upcoming.length > 0
+              ? 'The lots below open later. They move up here when bidding starts.'
+              : 'New lots appear here as soon as bidding on them opens.'}
+          </p>
+          {isAdmin && (
+            <div className="actions">
+              <Link className="btn" to="/admin/auctions/create">
+                Create a lot
+              </Link>
+            </div>
+          )}
+        </div>
       )}
 
-      {auctions && auctions.length > 0 && (
-        <Row gutter={[16, 16]}>
-          {auctions.map((auction) => (
-            <Col key={auction.id} xs={24} sm={12} md={8} lg={6}>
-              <AuctionCard auction={auction} />
-            </Col>
+      {open && open.length > 0 && (
+        <ul className="lots">
+          {open.map((auction) => (
+            <li key={auction.id}>
+              <LotRow auction={auction} answeredAt={dataUpdatedAt} now={now} />
+            </li>
           ))}
-        </Row>
+        </ul>
+      )}
+
+      {upcoming && upcoming.length > 0 && (
+        <section className="page__section" aria-labelledby="upcoming-heading">
+          <h2 className="h2" id="upcoming-heading">
+            Not open yet
+          </h2>
+          <ul className="lots">
+            {upcoming.map((auction) => (
+              <li key={auction.id}>
+                <LotRow auction={auction} answeredAt={dataUpdatedAt} now={now} />
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
     </div>
   );

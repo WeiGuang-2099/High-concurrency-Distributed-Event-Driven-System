@@ -29,7 +29,11 @@ export default function CreateTicketPage() {
         price: values.price,
       }),
     onSuccess: (stock) => {
-      message.success(`Created ${stock.totalQuantity} "${stock.ticketType}" tickets!`);
+      // Stays up long enough to copy: the ID is what Create Auction asks for.
+      message.success({
+        content: `Created ${stock.totalQuantity} "${stock.ticketType}" tickets. Ticket type ID: ${stock.stockId}`,
+        duration: 12,
+      });
       queryClient.invalidateQueries({ queryKey: ['tickets'] });
       form.resetFields();
     },

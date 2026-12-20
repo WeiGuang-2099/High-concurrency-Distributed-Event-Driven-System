@@ -1,12 +1,13 @@
-import { useEffect } from 'react';
+import { Suspense, lazy, useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
-import { ConfigProvider, App as AntApp } from 'antd';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
 
 import { useAuthStore } from '@/store/authStore';
+import { queryClient } from '@/lib/queryClient';
 import { connectWebSocket } from '@/lib/websocket';
 
 import MainLayout from '@/components/layout/MainLayout';
+import Toaster from '@/components/layout/Toaster';
 import RequireAuth from '@/components/auth/RequireAuth';
 
 import HomePage from '@/pages/HomePage';
@@ -18,21 +19,12 @@ import OrderPayPage from '@/pages/OrderPayPage';
 import ProfilePage from '@/pages/ProfilePage';
 import NotFoundPage from '@/pages/NotFoundPage';
 
-import AdminLayout from '@/pages/admin/AdminLayout';
-import DashboardPage from '@/pages/admin/DashboardPage';
-import CreateAuctionPage from '@/pages/admin/CreateAuctionPage';
-import CreateTicketPage from '@/pages/admin/CreateTicketPage';
-
-// TanStack Query client with sensible defaults.
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      retry: 1,
-      refetchOnWindowFocus: false,
-      staleTime: 30_000,
-    },
-  },
-});
+// The admin pages are the only ones built on Ant Design. Loading them on demand keeps that
+// library out of what a bidder downloads.
+const AdminLayout = lazy(() => import('@/pages/admin/AdminLayout'));
+const DashboardPage = lazy(() => import('@/pages/admin/DashboardPage'));
+const CreateAuctionPage = lazy(() => import('@/pages/admin/CreateAuctionPage'));
+const CreateTicketPage = lazy(() => import('@/pages/admin/CreateTicketPage'));
 
 /**
  * Root application component.
@@ -57,76 +49,78 @@ function App() {
 
   return (
     <QueryClientProvider client={queryClient}>
-      <ConfigProvider
-        theme={{
-          token: {
-            colorPrimary: '#1890ff',
-            borderRadius: 6,
-          },
-        }}
-      >
-        <AntApp>
-          <BrowserRouter>
-            <Routes>
-              {/* Public routes */}
-              <Route path="/login" element={<LoginPage />} />
-              <Route path="/register" element={<RegisterPage />} />
+      <BrowserRouter basename={import.meta.env.BASE_URL}>
+        <Routes>
+          {/* Bidder pages, under the navigation bar */}
+          <Route element={<MainLayout />}>
+            <Route path="/login" element={<LoginPage />} />
+            <Route path="/register" element={<RegisterPage />} />
+            {/* The gateway serves only sign-in and registration without a token, so every
+                page that shows data is a signed-in page. */}
+            <Route
+              path="/"
+              element={
+                <RequireAuth>
+                  <HomePage />
+                </RequireAuth>
+              }
+            />
+            <Route
+              path="/auctions/:id"
+              element={
+                <RequireAuth>
+                  <AuctionDetailPage />
+                </RequireAuth>
+              }
+            />
+            <Route
+              path="/tickets/:eventId"
+              element={
+                <RequireAuth>
+                  <TicketPurchasePage />
+                </RequireAuth>
+              }
+            />
+            <Route
+              path="/orders/:id/pay"
+              element={
+                <RequireAuth>
+                  <OrderPayPage />
+                </RequireAuth>
+              }
+            />
+            <Route
+              path="/profile"
+              element={
+                <RequireAuth>
+                  <ProfilePage />
+                </RequireAuth>
+              }
+            />
+            <Route path="/404" element={<NotFoundPage />} />
+          </Route>
 
-              {/* Protected routes with main layout */}
-              <Route
-                element={
-                  <MainLayout />
-                }
-              >
-                <Route path="/" element={<HomePage />} />
-                <Route path="/auctions/:id" element={<AuctionDetailPage />} />
-                <Route
-                  path="/tickets/:eventId"
-                  element={
-                    <RequireAuth>
-                      <TicketPurchasePage />
-                    </RequireAuth>
-                  }
-                />
-                <Route
-                  path="/orders/:id/pay"
-                  element={
-                    <RequireAuth>
-                      <OrderPayPage />
-                    </RequireAuth>
-                  }
-                />
-                <Route
-                  path="/profile"
-                  element={
-                    <RequireAuth>
-                      <ProfilePage />
-                    </RequireAuth>
-                  }
-                />
-              </Route>
+          {/* Admin routes */}
+          <Route
+            path="/admin"
+            element={
+              <RequireAuth adminOnly>
+                <Suspense fallback={<p className="page waiting">Opening the admin pages</p>}>
+                  <AdminLayout />
+                </Suspense>
+              </RequireAuth>
+            }
+          >
+            <Route index element={<DashboardPage />} />
+            <Route path="auctions/create" element={<CreateAuctionPage />} />
+            <Route path="tickets/create" element={<CreateTicketPage />} />
+          </Route>
 
-              {/* Admin routes */}
-              <Route
-                path="/admin"
-                element={
-                  <RequireAuth adminOnly>
-                    <AdminLayout />
-                  </RequireAuth>
-                }
-              >
-                <Route index element={<DashboardPage />} />
-                <Route path="auctions/create" element={<CreateAuctionPage />} />
-                <Route path="tickets/create" element={<CreateTicketPage />} />
-              </Route>
-
-              {/* Fallback */}
-              <Route path="/404" element={<NotFoundPage />} />
-              <Route path="*" element={<Navigate to="/404" replace />} />
-            </Routes>
-          </BrowserRouter>
-        </AntApp>
-      </ConfigProvider>
+          {/* Fallback */}
+          <Route path="*" element={<Navigate to="/404" replace />} />
+        </Routes>
+      </BrowserRouter>
+      <Toaster />
     </QueryClientProvider>
   );
 }

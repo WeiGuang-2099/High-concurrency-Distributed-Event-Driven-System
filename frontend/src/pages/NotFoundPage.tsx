@@ -1,21 +1,18 @@
-import { Result, Button } from 'antd';
-import { useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 
 /**
- * 404 page.
+ * Shown for any address the app has no page for.
  */
 export default function NotFoundPage() {
-  const navigate = useNavigate();
   return (
-    <Result
-      status="404"
-      title="404"
-      subTitle="Sorry, the page you visited does not exist."
-      extra={
-        <Button type="primary" onClick={() => navigate('/')}>
-          Back Home
-        </Button>
-      }
-    />
+    <div className="page">
+      <h1 className="h1">There is no page at this address</h1>
+      <p className="lede">The link may be out of date, or the address was mistyped.</p>
+      <div className="actions">
+        <Link className="btn" to="/">
+          See the open lots
+        </Link>
+      </div>
+    </div>
   );
 }

@@ -10,13 +10,13 @@ A real-time auction and ticketing platform built with a distributed event-driven
 
 ## Screenshots
 
-Home — hot auctions (Redis-cached) with live countdowns:
+Lots — every open lot with a live countdown, the one closing soonest first:
 
-![Home page](docs/screenshots/home.png)
+![The list of open lots](docs/screenshots/home.png)
 
-Auction detail — bids validated atomically by a Redis Lua script; the bid history and current highest price update in real time via WebSocket (STOMP) push from the notification service (usernames masked server-side):
+A lot — bids are validated atomically by a Redis Lua script; the bid ladder, the price and the bidder's standing update in real time via WebSocket (STOMP) push from the notification service. Bidders appear by paddle number, which is their account id, not by name:
 
-![Auction detail page](docs/screenshots/auction-detail.png)
+![A lot's page](docs/screenshots/auction-detail.png)
 
 ## Tech Stack
 
@@ -35,7 +35,7 @@ Auction detail — bids validated atomically by a Redis Lua script; the bid hist
 | **Distributed Transactions** | Application-level compensation saga | Cross-service consistency for auction settlement (reserve stock + create order, with compensation + retry on failure) |
 | **Event Durability** | Transactional outbox — MySQL table (ticket) and Redis Stream (bid) | An accepted write and its event are recorded atomically, so a broker outage cannot lose the event ([ADR-0005](docs/adr/0005-redis-stream-outbox-for-bid-durability.md), [ADR-0007](docs/adr/0007-transactional-outbox-for-mysql-backed-paths.md)) |
 | **Observability** | Micrometer Tracing + Brave, Zipkin, ELK 8.12 | Distributed tracing (one trace id shared by Zipkin spans and Kibana logs), structured JSON log aggregation |
-| **Frontend** | React 18, TypeScript, Ant Design 5, React Query, Zustand | SPA with real-time WebSocket notifications |
+| **Frontend** | React 18, TypeScript, React Query, Zustand; hand-written CSS for the bidder pages, Ant Design 5 for the admin pages | SPA with real-time WebSocket notifications |
 
 ## Architecture
 
@@ -148,7 +148,7 @@ Scheduler (every 1s):
 ├── order-service/             # Order state machine, mock payment, CAS status transitions, timeout expiry
 ├── notification-service/      # Kafka event consumers, WebSocket (STOMP) push, notification persistence
 ├── event-store-service/       # MongoDB append-only event log, CQRS projections, snapshot + replay API
-├── frontend/                  # React 18 + TypeScript SPA (Ant Design, React Query, WebSocket)
+├── frontend/                  # React 18 + TypeScript SPA (React Query, WebSocket; Ant Design on the admin pages)
 ├── eureka-server/             # Service registry (Netflix Eureka, :8761)
 ├── config-server/             # Centralized config (Spring Cloud Config, :8888, serves config-repo/)
 ├── config-repo/               # Centralized configuration served by config-server
@@ -229,9 +229,16 @@ Known gaps, found in a full review of this codebase and not fixed yet:
   routes reservation confirm, so a ticket cannot be had with no order at all, but a client that
   skips the page can have it for any positive amount.
 - **Auction times carry no zone.** `startTime` and `endTime` travel as local date-times and the
-  auction service reads them in its JVM's zone. A browser in another zone would create and
-  display auctions shifted by the difference. Everything has run on one machine so far; a
+  auction service reads them in its JVM's zone. A browser in another zone would create
+  auctions shifted by the difference, and would show a closed auction's times shifted too. The
+  bidder pages take the countdown, the hammer time and the opening time of a lot that has not
+  closed from `remainingSeconds` instead, so those are right in any zone. Notification and
+  payment times are local date-times as well. Everything has run on one machine so far; a
   deployment has to pin the zone or move the API to instants. Bid times are instants already.
+- **The bid push carries the full username.** `GET /api/auctions/{id}/bids` masks bidder names
+  (`a***e`), but the `/topic/auction/{id}` message that announces each bid to everyone watching
+  the lot carries `bidderName` unmasked. The bidder pages show paddle numbers and never display
+  the name, but the masking protects nothing until the push is masked as well.
 - **No page lists the events with tickets on sale.** `/tickets/{eventId}` is reached by URL
   (the seed script prints the ones it creates). The admin dashboard shows auction figures only:
   there is no endpoint that lets an admin read other users' orders.
@@ -333,6 +340,18 @@ cd frontend
 npm install
 npm run dev
 ```
+
+To look at the pages without starting any of the services, run the demo mode instead:
+
+```bash
+npm run dev:demo      # http://localhost:5174
+```
+
+In demo mode nothing leaves the browser: `frontend/src/demo` answers the API calls from memory,
+plays three scripted bidders and draws the ticket stock down. It follows the services' rules
+closely enough to show the pages working and is not evidence of anything about the backend.
+Any username and password sign in, and a reload starts it over. A normal build
+(`npm run build`) contains none of this code.
 
 ### Check the Golden Path and Load Demo Data
 

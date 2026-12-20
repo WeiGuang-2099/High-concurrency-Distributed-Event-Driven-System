@@ -1,0 +1,382 @@
+/*
+ * The auction room: the list of lots, and on a lot's own page the stage bar, the bid ladder
+ * and the bidder's paddle. The ladder is the one loud thing here; the rest stays quiet.
+ */
+
+/* ---------- list of lots ---------- */
+
+.lots {
+  margin-top: 4px;
+}
+
+.lots > li + li {
+  border-top: 1px solid var(--rule);
+}
+
+.lot {
+  display: grid;
+  grid-template-columns: 70px minmax(0, 1fr) 124px 132px 136px;
+  gap: 4px 16px;
+  align-items: center;
+  padding: 14px 0;
+  text-decoration: none;
+}
+
+.lot__no {
+  color: var(--plum);
+  font-weight: 600;
+}
+
+.lot__title {
+  font-size: 1.1875rem;
+  line-height: 1.25;
+}
+
+.lot:hover .lot__title {
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 4px;
+}
+
+.lot__amt {
+  text-align: right;
+}
+
+.lot__price {
+  display: block;
+  font-size: 1.1875rem;
+  line-height: 1.25;
+}
+
+@media (max-width: 760px) {
+  .lot {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'no time'
+      'title title'
+      'chip amt';
+  }
+
+  .lot__no {
+    grid-area: no;
+  }
+
+  .lot__title {
+    grid-area: title;
+  }
+
+  .lot__chip {
+    grid-area: chip;
+  }
+
+  .lot__time {
+    grid-area: time;
+    justify-self: end;
+  }
+
+  .lot__amt {
+    grid-area: amt;
+  }
+}
+
+/* ---------- a lot's page: heading ---------- */
+
+.lothead__no {
+  color: var(--plum);
+  font-weight: 600;
+}
+
+.lothead .h1 {
+  margin: 2px 0 8px;
+}
+
+.lothead__desc {
+  max-width: 64ch;
+  color: var(--muted);
+}
+
+/* ---------- stage bar: open, going once, going twice, sold ---------- */
+
+.stage {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  margin-top: 24px;
+  padding: 0 2px 2px 0;
+}
+
+.stage__step {
+  margin: 0 -2px -2px 0;
+  padding: 10px 14px 12px;
+  border: 2px solid var(--plum);
+  color: var(--plum);
+}
+
+.stage__name {
+  display: block;
+  font-size: 1.0625rem;
+  font-weight: 700;
+}
+
+.stage__note {
+  display: block;
+  font-size: 0.8125rem;
+}
+
+.stage__step--done {
+  background: var(--plum-wash);
+}
+
+.stage__step--on {
+  background: var(--plum);
+  color: #fff;
+}
+
+@media (min-width: 761px) {
+  .stage {
+    grid-template-columns: repeat(4, 1fr);
+  }
+
+  .stage__step:first-child {
+    border-radius: 6px 0 0 6px;
+  }
+
+  .stage__step:last-child {
+    border-radius: 0 6px 6px 0;
+  }
+}
+
+/* ---------- the room: ladder on the left, paddle on the right ---------- */
+
+.room {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+  gap: 32px 40px;
+  align-items: start;
+  margin-top: 28px;
+}
+
+@media (max-width: 760px) {
+  .room {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* The bid controls come before the history on a phone. */
+  .room > .side {
+    order: -1;
+  }
+}
+
+/* ---------- bid ladder ---------- */
+
+.rung {
+  display: grid;
+  grid-template-columns: 128px minmax(0, 1fr) auto;
+  gap: 2px 12px;
+  align-items: center;
+  min-height: 46px;
+  padding: 9px 14px 9px 18px;
+  border-left: 5px solid var(--plum);
+}
+
+.rung + .rung {
+  border-top: 1px solid var(--rule);
+}
+
+.rung__amt {
+  font-family: var(--display);
+  font-weight: 700;
+  font-size: 1.3125rem;
+  line-height: 1.2;
+}
+
+.rung__time {
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
+/* A step nobody has taken yet: dotted, and it carries a button. */
+.rung--open {
+  border-left: 5px dotted #c4bcc6;
+  color: var(--muted);
+}
+
+.rung__bid {
+  padding: 4px 14px;
+  border: 1.5px solid var(--plum);
+  border-radius: 5px;
+  background: var(--paper);
+  color: var(--plum);
+  font-weight: 600;
+}
+
+.rung__bid:hover {
+  background: var(--plum-wash);
+}
+
+.rung__bid:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* The highest bid. */
+.rung--top {
+  --focus: #fff;
+  padding-top: 15px;
+  padding-bottom: 15px;
+  border-top: 0;
+  background: var(--plum);
+  color: #fff;
+}
+
+.rung--top .rung__amt {
+  font-size: 2rem;
+}
+
+.rung--top .rung__time {
+  color: #e3d6e6;
+}
+
+.rung--top + .rung {
+  border-top: 0;
+}
+
+.rung--base,
+.rung--more {
+  color: var(--muted);
+}
+
+.rung--more {
+  min-height: 0;
+  font-size: 0.8125rem;
+}
+
+@media (max-width: 480px) {
+  .rung {
+    grid-template-columns: 104px minmax(0, 1fr);
+  }
+
+  .rung__time {
+    grid-column: 2;
+  }
+
+  /* An open rung has nobody on it: its button takes the place of the name. */
+  .rung--open > span:empty {
+    display: none;
+  }
+
+  .rung__bid {
+    justify-self: end;
+  }
+
+  .rung--top .rung__amt {
+    font-size: 1.625rem;
+  }
+}
+
+/* The one piece of motion on the page: a new highest bid lands on the ladder. */
+@media (prefers-reduced-motion: no-preference) {
+  .rung--top {
+    animation: rung-land 320ms cubic-bezier(0.2, 0.7, 0.2, 1);
+  }
+
+  @keyframes rung-land {
+    from {
+      opacity: 0.35;
+      transform: translateY(16px);
+    }
+  }
+}
+
+/* ---------- the bidder's side: paddle, where they stand, how to bid ---------- */
+
+.paddle {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 124px;
+  height: 124px;
+  margin: 4px 0 52px;
+  border-radius: 50%;
+  background: var(--plum);
+  color: #fff;
+  font-family: var(--display);
+  font-weight: 700;
+  font-size: 2.875rem;
+}
+
+.paddle::after {
+  content: '';
+  position: absolute;
+  top: 118px;
+  left: 53px;
+  width: 18px;
+  height: 46px;
+  border-radius: 0 0 9px 9px;
+  background: var(--plum);
+}
+
+/* Four digits and more need a smaller figure to stay inside the paddle. */
+.paddle--long {
+  font-size: 2rem;
+}
+
+.paddle--longer {
+  font-size: 1.5rem;
+}
+
+.side__title--lead {
+  color: var(--lead);
+}
+
+.side__title--alert {
+  color: var(--alert);
+}
+
+.side__note {
+  max-width: 44ch;
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.side .btn--big {
+  margin-top: 18px;
+}
+
+.side__other {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 8px;
+  margin-top: 16px;
+}
+
+.side__otherlabel {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+@media (max-width: 760px) {
+  .paddle {
+    width: 76px;
+    height: 76px;
+    margin-bottom: 38px;
+    font-size: 1.75rem;
+  }
+
+  .paddle::after {
+    top: 72px;
+    left: 31px;
+    width: 14px;
+    height: 30px;
+  }
+
+  .paddle--long {
+    font-size: 1.25rem;
+  }
+
+  .paddle--longer {
+    font-size: 1rem;
+  }
+
+}

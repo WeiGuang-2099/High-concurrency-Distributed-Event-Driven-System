@@ -10,3 +10,8 @@ export function ticketTotal(unitPrice: number, quantity: number): number {
 export function formatMoney(amount: number): string {
   return `$${amount.toFixed(2)}`;
 }
+
+/** For a button: whole amounts lose their cents ("Bid $256"), others keep them ("Bid $256.50"). */
+export function formatMoneyShort(amount: number): string {
+  return Number.isInteger(amount) ? `$${amount}` : formatMoney(amount);
+}

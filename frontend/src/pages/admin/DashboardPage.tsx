@@ -1,26 +1,27 @@
 import { Card, Col, Row, Statistic, Typography, Skeleton } from 'antd';
 import { CrownOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
-import { getHotAuctions } from '@/api/auction';
-import type { Auction } from '@/types';
+import { MAX_AUCTION_PAGE, listAuctions } from '@/api/auction';
 
 const { Title } = Typography;
 
 /**
- * Admin dashboard: what can be told from the open auctions on the home page list.
+ * Admin dashboard: what can be told from the list of lots the home page reads (the newest
+ * hundred).
  *
  * There is no aggregation endpoint and no way for an admin to list other people's orders
  * (GET /api/orders returns the caller's own), so there are no order or revenue figures here:
  * the two that used to be shown were the admin's own orders under a platform-wide label.
  */
 export default function DashboardPage() {
-  const { data: auctions, isLoading: auctionsLoading } = useQuery({
-    queryKey: ['auctions', 'hot'],
-    queryFn: getHotAuctions,
+  const { data: page, isLoading: auctionsLoading } = useQuery({
+    queryKey: ['auctions', 'list'],
+    queryFn: () => listAuctions(0, MAX_AUCTION_PAGE),
   });
 
-  const activeAuctions = (auctions ?? []).filter((a: Auction) => a.status === 'ACTIVE').length;
-  const auctionsWithBids = (auctions ?? []).filter((a: Auction) => a.currentHighestBid).length;
+  const open = (page?.items ?? []).filter((a) => a.status === 'ACTIVE');
+  const activeAuctions = open.length;
+  const auctionsWithBids = open.filter((a) => a.currentHighestBid != null).length;
 
   if (auctionsLoading) {
     return <Skeleton active paragraph={{ rows: 4 }} />;
@@ -36,7 +37,7 @@ export default function DashboardPage() {
               title="Active Auctions"
               value={activeAuctions}
               prefix={<CrownOutlined />}
-              valueStyle={{ color: '#1890ff' }}
+              valueStyle={{ color: '#4b1d52' }}
             />
           </Card>
         </Col>
@@ -46,7 +47,7 @@ export default function DashboardPage() {
               title="Open Auctions With Bids"
               value={auctionsWithBids}
               prefix={<ThunderboltOutlined />}
-              valueStyle={{ color: '#cf1322' }}
+              valueStyle={{ color: '#4b1d52' }}
             />
           </Card>
         </Col>
