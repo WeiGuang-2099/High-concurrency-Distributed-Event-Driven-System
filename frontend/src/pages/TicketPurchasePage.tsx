@@ -1,18 +1,16 @@
 import { useCallback } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
-import { Row, Col, Typography, Skeleton, Empty, message } from 'antd';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { getStockByEvent, reserve } from '@/api/ticket';
 import { createOrder } from '@/api/order';
-import TicketCard from '@/components/ticket/TicketCard';
+import TicketRow from '@/components/ticket/TicketRow';
 import { useStompSubscription } from '@/hooks/useStompSubscription';
 import { ticketTotal } from '@/lib/money';
+import { toast } from '@/lib/toast';
 import type { StockReservedEvent, StockReleasedEvent, TicketStock } from '@/types';
 
-const { Title } = Typography;
-
 /**
- * Ticket purchase page with real-time stock updates via WebSocket.
+ * Tickets on general sale for one event, with stock counts that follow the socket.
  *
  * REST:
  *   GET  /api/tickets/events/{eventId}
@@ -28,7 +26,12 @@ export default function TicketPurchasePage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
-  const { data: stocks, isLoading } = useQuery({
+  const {
+    data: stocks,
+    isLoading,
+    isError,
+    refetch,
+  } = useQuery({
     queryKey: ['tickets', eventId],
     queryFn: () => getStockByEvent(eventId!),
     enabled: !!eventId,
@@ -51,69 +54,91 @@ export default function TicketPurchasePage() {
       });
     },
     onSuccess: (order) => {
-      message.success('Tickets reserved. Redirecting to payment...');
+      toast.success('Your tickets are held. Pay for them to keep them.');
       navigate(`/orders/${order.id}/pay`);
     },
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ['tickets', eventId] });
+      // A reservation is announced with a notification; let the bell show it now.
+      queryClient.invalidateQueries({ queryKey: ['notifications'] });
     },
   });
 
-  // WS: stock reserved -> refresh stock counts.
-  const handleStockReserved = useCallback(
-    (_msg: StockReservedEvent) => {
-      queryClient.invalidateQueries({ queryKey: ['tickets', eventId] });
-    },
-    [eventId, queryClient],
-  );
-
-  // WS: stock released -> refresh stock counts.
-  const handleStockReleased = useCallback(
-    (_msg: StockReleasedEvent) => {
-      queryClient.invalidateQueries({ queryKey: ['tickets', eventId] });
-    },
-    [eventId, queryClient],
-  );
+  const refreshStock = useCallback(() => {
+    queryClient.invalidateQueries({ queryKey: ['tickets', eventId] });
+  }, [eventId, queryClient]);
 
   useStompSubscription<StockReservedEvent>(
     eventId ? `/topic/ticket/${eventId}/reserved` : null,
-    handleStockReserved,
+    refreshStock,
   );
   useStompSubscription<StockReleasedEvent>(
     eventId ? `/topic/ticket/${eventId}/released` : null,
-    handleStockReleased,
+    refreshStock,
   );
 
   if (isLoading) {
     return (
-      <div style={{ padding: 24 }}>
-        <Skeleton active paragraph={{ rows: 6 }} />
+      <div className="page">
+        <p className="waiting" aria-busy="true">
+          Fetching the tickets for event {eventId}
+        </p>
+      </div>
+    );
+  }
+
+  if (isError) {
+    return (
+      <div className="page">
+        <div className="notice notice--alert">
+          <p className="notice__title">The tickets could not be loaded</p>
+          <p>The ticket service did not answer. It may still be starting.</p>
+          <div className="actions">
+            <button type="button" className="btn" onClick={() => refetch()}>
+              Try again
+            </button>
+          </div>
+        </div>
       </div>
     );
   }
 
   if (!stocks || stocks.length === 0) {
     return (
-      <div style={{ padding: 24 }}>
-        <Empty description="No tickets available for this event" />
+      <div className="page">
+        <div className="notice">
+          <p className="notice__title">Event {eventId} has no tickets on sale</p>
+          <p>Check the event number in the address, or go back to the lots.</p>
+          <div className="actions">
+            <Link className="btn" to="/">
+              See the open lots
+            </Link>
+          </div>
+        </div>
       </div>
     );
   }
 
   return (
-    <div style={{ padding: 24 }}>
-      <Title level={2}>Buy Tickets - Event #{eventId}</Title>
-      <Row gutter={[16, 16]}>
+    <div className="page">
+      <header className="page__head">
+        <h1 className="h1">Tickets for event {eventId}</h1>
+        <p className="lede">
+          Buying holds your tickets and takes you to payment. The counts below move as other
+          people buy.
+        </p>
+      </header>
+
+      <ul className="tickets">
         {stocks.map((stock) => (
-          <Col key={stock.stockId} xs={24} sm={12} md={8}>
-            <TicketCard
-              stock={stock}
-              onBuy={(quantity) => purchaseMutation.mutate({ stock, quantity })}
-              loading={purchaseMutation.isPending}
-            />
-          </Col>
+          <TicketRow
+            key={stock.stockId}
+            stock={stock}
+            onBuy={(quantity) => purchaseMutation.mutate({ stock, quantity })}
+            busy={purchaseMutation.isPending}
+          />
         ))}
-      </Row>
+      </ul>
     </div>
   );
 }

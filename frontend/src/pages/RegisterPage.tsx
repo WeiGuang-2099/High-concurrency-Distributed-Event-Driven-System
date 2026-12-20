@@ -1,166 +1,148 @@
-import { useState } from 'react';
-import { Card, Form, Input, Button, Typography, Alert, App } from 'antd';
-import { UserOutlined, LockOutlined, MailOutlined } from '@ant-design/icons';
-import { useNavigate, Link } from 'react-router-dom';
-import { register as registerApi, login as loginApi, getCurrentUser } from '@/api/auth';
-import { useAuthStore } from '@/store/authStore';
+import { useState, type FormEvent } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { getCurrentUser, login as loginApi, register as registerApi } from '@/api/auth';
+import { apiErrorMessage } from '@/api/client';
+import { toast } from '@/lib/toast';
 import { connectWebSocket } from '@/lib/websocket';
+import { useAuthStore } from '@/store/authStore';
 
-const { Title, Text } = Typography;
+type FieldName = 'username' | 'email' | 'password' | 'confirm';
 
-interface RegisterFormValues {
-  username: string;
-  email: string;
-  password: string;
-  confirm?: string;
+type Values = Record<FieldName, string>;
+
+/** The same rules the user service enforces, checked here first so the answer is immediate. */
+function validate(values: Values): Partial<Record<FieldName, string>> {
+  const errors: Partial<Record<FieldName, string>> = {};
+  const username = values.username.trim();
+  if (username.length < 3 || username.length > 50) {
+    errors.username = 'Use between 3 and 50 characters.';
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(values.email.trim())) {
+    errors.email = 'Enter an email address, such as name@example.com.';
+  }
+  if (values.password.length < 8) {
+    errors.password = 'Use at least 8 characters.';
+  }
+  if (values.confirm !== values.password) {
+    errors.confirm = 'This does not match the password above.';
+  }
+  return errors;
 }
 
 /**
- * Register page: POST /api/users/register -> auto login -> redirect.
+ * Registration page: POST /api/users/register -> sign in with the new account -> home.
  */
 export default function RegisterPage() {
-  const [form] = Form.useForm<RegisterFormValues>();
   const navigate = useNavigate();
-  const { message } = App.useApp();
   const setToken = useAuthStore((s) => s.setToken);
   const setUser = useAuthStore((s) => s.setUser);
-  const [loading, setLoading] = useState(false);
+  const [values, setValues] = useState<Values>({ username: '', email: '', password: '', confirm: '' });
+  const [fieldErrors, setFieldErrors] = useState<Partial<Record<FieldName, string>>>({});
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const handleSubmit = async (values: RegisterFormValues) => {
-    setLoading(true);
+  const set = (name: FieldName) => (e: React.ChangeEvent<HTMLInputElement>) =>
+    setValues((v) => ({ ...v, [name]: e.target.value }));
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    const found = validate(values);
+    setFieldErrors(found);
+    if (Object.keys(found).length > 0) return;
+
+    setBusy(true);
     setError(null);
     try {
-      // 1. Register
-      await registerApi({
-        username: values.username,
-        email: values.email,
-        password: values.password,
-      });
+      const username = values.username.trim();
+      await registerApi({ username, email: values.email.trim(), password: values.password });
 
-      // 2. Auto-login after successful registration
-      const loginRes = await loginApi({
-        username: values.username,
-        password: values.password,
-      });
+      // Sign in with the new account straight away.
+      const loginRes = await loginApi({ username, password: values.password });
       setToken(loginRes.token);
 
       try {
-        const user = await getCurrentUser();
-        setUser(user);
+        setUser(await getCurrentUser());
       } catch {
-        // best-effort
+        // Best-effort: the claims in the JWT are enough for the pages to work.
       }
 
-      connectWebSocket().catch((e) => console.warn('WS connect failed:', e));
+      connectWebSocket().catch((err) => console.warn('WS connect failed:', err));
 
-      message.success('Registration successful!');
+      const me = useAuthStore.getState().user;
+      toast.success(`You are registered. Your paddle is number ${me?.id}.`);
       navigate('/', { replace: true });
-    } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : 'Registration failed';
-      setError(msg);
+    } catch (err: unknown) {
+      setError(apiErrorMessage(err, 'Registering did not work. Check that the services are running.'));
     } finally {
-      setLoading(false);
+      setBusy(false);
     }
   };
 
+  const field = (
+    name: FieldName,
+    label: string,
+    props: React.InputHTMLAttributes<HTMLInputElement>,
+    hint?: string,
+  ) => {
+    const problem = fieldErrors[name];
+    return (
+      <label className="field">
+        <span className="field__label">{label}</span>
+        <input
+          className="input"
+          name={name}
+          value={values[name]}
+          onChange={set(name)}
+          aria-invalid={problem ? true : undefined}
+          aria-describedby={problem ? `${name}-error` : hint ? `${name}-hint` : undefined}
+          {...props}
+        />
+        {problem ? (
+          <span id={`${name}-error`} className="field__error">
+            {problem}
+          </span>
+        ) : (
+          hint && (
+            <span id={`${name}-hint`} className="field__hint">
+              {hint}
+            </span>
+          )
+        )}
+      </label>
+    );
+  };
+
   return (
-    <div
-      style={{
-        minHeight: '100vh',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        background: '#f0f2f5',
-      }}
-    >
-      <Card style={{ width: 420, boxShadow: '0 4px 12px rgba(0,0,0,0.1)' }}>
-        <div style={{ textAlign: 'center', marginBottom: 24 }}>
-          <Title level={2} style={{ marginBottom: 4 }}>
-            Create Account
-          </Title>
-          <Text type="secondary">Join the auction platform</Text>
-        </div>
+    <div className="page">
+      <form className="form" onSubmit={handleSubmit} noValidate>
+        <h1 className="h1">Register</h1>
+        <p className="lede">
+          An account gives you a paddle number. That number, not your name, is what other
+          bidders see next to your bids.
+        </p>
 
         {error && (
-          <Alert
-            type="error"
-            message={error}
-            showIcon
-            closable
-            onClose={() => setError(null)}
-            style={{ marginBottom: 16 }}
-          />
+          <p className="notice notice--alert" role="alert">
+            {error}
+          </p>
         )}
 
-        <Form
-          form={form}
-          name="register"
-          onFinish={handleSubmit}
-          autoComplete="off"
-          size="large"
-        >
-          <Form.Item
-            name="username"
-            rules={[
-              { required: true, message: 'Please input your username!' },
-              { min: 3, max: 50, message: 'Username must be 3-50 characters' },
-            ]}
-          >
-            <Input prefix={<UserOutlined />} placeholder="Username" />
-          </Form.Item>
+        {field('username', 'Username', { autoComplete: 'username', autoCapitalize: 'none' })}
+        {field('email', 'Email', { type: 'email', autoComplete: 'email' })}
+        {field('password', 'Password', { type: 'password', autoComplete: 'new-password' }, 'At least 8 characters.')}
+        {field('confirm', 'Password again', { type: 'password', autoComplete: 'new-password' })}
 
-          <Form.Item
-            name="email"
-            rules={[
-              { required: true, message: 'Please input your email!' },
-              { type: 'email', message: 'Invalid email format' },
-            ]}
-          >
-            <Input prefix={<MailOutlined />} placeholder="Email" />
-          </Form.Item>
+        <button type="submit" className="btn btn--big" disabled={busy}>
+          {busy ? 'Registering' : 'Register'}
+        </button>
 
-          <Form.Item
-            name="password"
-            rules={[
-              { required: true, message: 'Please input your password!' },
-              { min: 8, message: 'Password must be at least 8 characters' },
-            ]}
-          >
-            <Input.Password prefix={<LockOutlined />} placeholder="Password" />
-          </Form.Item>
-
-          <Form.Item
-            name="confirm"
-            dependencies={['password']}
-            rules={[
-              { required: true, message: 'Please confirm your password!' },
-              ({ getFieldValue }) => ({
-                validator(_, value) {
-                  if (!value || getFieldValue('password') === value) {
-                    return Promise.resolve();
-                  }
-                  return Promise.reject(new Error('Passwords do not match!'));
-                },
-              }),
-            ]}
-          >
-            <Input.Password prefix={<LockOutlined />} placeholder="Confirm Password" />
-          </Form.Item>
-
-          <Form.Item>
-            <Button type="primary" htmlType="submit" loading={loading} block>
-              Register
-            </Button>
-          </Form.Item>
-        </Form>
-
-        <div style={{ textAlign: 'center' }}>
-          <Text type="secondary">
-            Already have an account? <Link to="/login">Sign in</Link>
-          </Text>
-        </div>
-      </Card>
+        <p className="form__foot">
+          Already registered?{' '}
+          <Link className="textlink" to="/login">
+            Sign in
+          </Link>
+        </p>
+      </form>
     </div>
   );
 }

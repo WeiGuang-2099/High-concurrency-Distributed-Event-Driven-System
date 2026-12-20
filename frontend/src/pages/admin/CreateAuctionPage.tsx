@@ -68,8 +68,15 @@ export default function CreateAuctionPage() {
             <Input.TextArea rows={3} placeholder="Auction description" maxLength={1000} />
           </Form.Item>
 
-          <Form.Item name="ticketTypeId" label="Linked Ticket Type ID">
-            <InputNumber style={{ width: '100%' }} placeholder="Optional: link to a ticket type" />
+          {/* Required here although the service accepts a lot without one: when such a lot
+              closes, settlement fails at the ticket service and the winner gets no order. */}
+          <Form.Item
+            name="ticketTypeId"
+            label="Linked Ticket Type ID"
+            extra="The ticket the winner receives. Create Tickets shows the ID of each ticket type it makes."
+            rules={[{ required: true, message: 'Please enter a ticket type ID' }]}
+          >
+            <InputNumber min={1} precision={0} style={{ width: '100%' }} placeholder="e.g. 16" />
           </Form.Item>
 
           <Form.Item

@@ -1,124 +1,127 @@
 import { useState } from 'react';
-import { Card, Tabs, Table, Tag, Typography, Button, Empty } from 'antd';
-import { useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { listOrders } from '@/api/order';
-import type { Order, OrderStatus } from '@/types';
-import dayjs from 'dayjs';
+import { formatMoney } from '@/lib/money';
+import { ORDER_STATUS, orderSubject } from '@/lib/order';
+import { formatWhen } from '@/lib/time';
+import { useAuthStore } from '@/store/authStore';
 
-const { Title, Text } = Typography;
-
-const STATUS_TAG_COLOR: Record<OrderStatus, string> = {
-  CREATED: 'orange',
-  PAYING: 'blue',
-  PAID: 'green',
-  COMPLETED: 'green',
-  CANCELLED: 'red',
-  EXPIRED: 'default',
-};
+const PAGE_SIZE = 10;
 
 /**
- * User center: displays order history.
- * The "My Bids" tab is a placeholder because the backend does not yet expose
- * a user-specific bid history endpoint (GET /api/users/me/bids).
+ * The signed-in user's orders: tickets they bought and lots they won.
+ *
+ * There is no list of a user's bids here because the backend has no endpoint for one; a bid
+ * that wins shows up as an order.
+ * REST: GET /api/orders?page=&size= (the caller's own orders, pages from 1)
  */
 export default function ProfilePage() {
-  const navigate = useNavigate();
+  const user = useAuthStore((s) => s.user);
   const [page, setPage] = useState(1);
 
-  const { data: ordersPage, isLoading } = useQuery({
+  const {
+    data: ordersPage,
+    isLoading,
+    isError,
+    refetch,
+  } = useQuery({
     queryKey: ['orders', page],
-    queryFn: () => listOrders(page, 10),
+    queryFn: () => listOrders(page, PAGE_SIZE),
   });
 
-  const orderColumns = [
-    {
-      title: 'Order ID',
-      dataIndex: 'id',
-      key: 'id',
-      render: (id: number) => <Text strong>#{id}</Text>,
-    },
-    {
-      title: 'Type',
-      dataIndex: 'type',
-      key: 'type',
-    },
-    {
-      title: 'Amount',
-      dataIndex: 'amount',
-      key: 'amount',
-      render: (amount: number) => (
-        <Text strong style={{ color: '#cf1322' }}>
-          ${amount.toFixed(2)}
-        </Text>
-      ),
-    },
-    {
-      title: 'Status',
-      dataIndex: 'status',
-      key: 'status',
-      render: (status: OrderStatus) => <Tag color={STATUS_TAG_COLOR[status]}>{status}</Tag>,
-    },
-    {
-      title: 'Created At',
-      dataIndex: 'createdAt',
-      key: 'createdAt',
-      render: (ts: string) => dayjs(ts).format('YYYY-MM-DD HH:mm'),
-    },
-    {
-      title: 'Action',
-      key: 'action',
-      render: (_: unknown, record: Order) => (
-        <Button type="link" onClick={() => navigate(`/orders/${record.id}/pay`)}>
-          {record.status === 'CREATED' ? 'Pay' : 'View'}
-        </Button>
-      ),
-    },
-  ];
+  const orders = ordersPage?.records ?? [];
+  const pages = Math.max(1, ordersPage?.pages ?? 1);
 
   return (
-    <div style={{ padding: 24 }}>
-      <Title level={2}>My Account</Title>
+    <div className="page">
+      <header className="page__head">
+        <h1 className="h1">My orders</h1>
+        <p className="lede num">
+          {user?.username}, paddle {user?.id}. Winning a lot or buying tickets creates an order,
+          which is paid from here.
+        </p>
+      </header>
 
-      <Card>
-        <Tabs
-          defaultActiveKey="orders"
-          items={[
-            {
-              key: 'orders',
-              label: 'My Orders',
-              children: (
-                <Table<Order>
-                  rowKey="id"
-                  columns={orderColumns}
-                  dataSource={ordersPage?.records}
-                  loading={isLoading}
-                  pagination={{
-                    current: page,
-                    total: ordersPage?.total ?? 0,
-                    pageSize: 10,
-                    onChange: (p) => setPage(p),
-                  }}
-                />
-              ),
-            },
-            {
-              key: 'bids',
-              label: 'My Bids',
-              children: (
-                <Empty
-                  description="Bid history will be available here once the backend exposes a user-specific bid endpoint."
-                  style={{ padding: 48 }}
-                >
-                  <Button type="primary" onClick={() => navigate('/')}>
-                    Browse Auctions
-                  </Button>
-                </Empty>
-              ),
-            },
-          ]}
-        />
-      </Card>
+      {isLoading && (
+        <p className="waiting" aria-busy="true">
+          Fetching your orders
+        </p>
+      )}
+
+      {isError && (
+        <div className="notice notice--alert">
+          <p className="notice__title">Your orders could not be loaded</p>
+          <p>The order service did not answer. It may still be starting.</p>
+          <div className="actions">
+            <button type="button" className="btn" onClick={() => refetch()}>
+              Try again
+            </button>
+          </div>
+        </div>
+      )}
+
+      {ordersPage && orders.length === 0 && (
+        <div className="notice">
+          <p className="notice__title">You have no orders yet</p>
+          <p>Bid on a lot and win it, and the order to pay appears here.</p>
+          <div className="actions">
+            <Link className="btn" to="/">
+              See the open lots
+            </Link>
+          </div>
+        </div>
+      )}
+
+      {orders.length > 0 && (
+        <>
+          <ul className="orders num">
+            {orders.map((order) => (
+              <li key={order.id} className="order">
+                <span className="order__no">Order {order.id}</span>
+                <span className="order__what">{orderSubject(order)}</span>
+                <span className="order__chip">
+                  <span className={ORDER_STATUS[order.status].chip}>
+                    {ORDER_STATUS[order.status].label}
+                  </span>
+                </span>
+                <span className="order__when muted">{formatWhen(order.createdAt)}</span>
+                <span className="order__amt">{formatMoney(order.amount)}</span>
+                <span className="order__go">
+                  <Link className="textlink" to={`/orders/${order.id}/pay`}>
+                    {order.status === 'CREATED' ? 'Pay' : 'View'}
+                    <span className="sr-only"> order {order.id}</span>
+                  </Link>
+                </span>
+              </li>
+            ))}
+          </ul>
+
+          {pages > 1 && (
+            <div className="pager num">
+              <button
+                type="button"
+                className="btn btn--quiet"
+                disabled={page <= 1}
+                onClick={() => setPage(page - 1)}
+              >
+                Previous
+              </button>
+              <span>
+                Page {page} of {pages}
+              </span>
+              <button
+                type="button"
+                className="btn btn--quiet"
+                disabled={page >= pages}
+                onClick={() => setPage(page + 1)}
+              >
+                Next
+              </button>
+            </div>
+          )}
+        </>
+      )}
     </div>
   );
 }

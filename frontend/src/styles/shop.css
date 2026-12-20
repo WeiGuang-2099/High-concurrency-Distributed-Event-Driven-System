@@ -1,0 +1,269 @@
+/*
+ * Everything around the auction room: tickets on general sale, an order and its payment, the
+ * list of a user's orders, and the sign-in and registration forms.
+ */
+
+/* ---------- ticket types of an event ---------- */
+
+.tickets {
+  margin-top: 4px;
+}
+
+.ticket {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 150px auto;
+  gap: 12px 28px;
+  align-items: center;
+  padding: 18px 0 18px 18px;
+  border-left: 5px solid var(--plum);
+}
+
+.ticket + .ticket {
+  border-top: 1px solid var(--rule);
+}
+
+.ticket--gone {
+  border-left: 5px dotted #c4bcc6;
+  color: var(--muted);
+}
+
+.ticket__type {
+  font-family: var(--display);
+  font-weight: 700;
+  font-size: 1.3125rem;
+  line-height: 1.2;
+}
+
+.ticket__left {
+  margin-top: 6px;
+  font-size: 0.875rem;
+}
+
+/* How much of the allocation is gone. Sold is solid, held-but-unpaid is the lighter part. */
+.ticket__bar {
+  display: flex;
+  width: min(100%, 320px);
+  height: 6px;
+  margin-top: 6px;
+  background: var(--rule);
+}
+
+.ticket__bar-sold {
+  background: var(--plum);
+}
+
+.ticket__bar-held {
+  background: #b99fbd;
+}
+
+.ticket__price {
+  font-family: var(--display);
+  font-weight: 700;
+  font-size: 1.3125rem;
+  line-height: 1.2;
+}
+
+.ticket__buy {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.stepper {
+  display: inline-flex;
+  align-items: stretch;
+  border: 1.5px solid var(--rule-strong);
+  border-radius: 6px;
+}
+
+.stepper__btn {
+  width: 36px;
+  border: 0;
+  background: none;
+  color: var(--plum);
+  font-size: 1.125rem;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.stepper__btn:disabled {
+  color: var(--rule-strong);
+  cursor: not-allowed;
+}
+
+.stepper__value {
+  display: grid;
+  place-items: center;
+  min-width: 36px;
+  padding: 7px 4px;
+  border-left: 1.5px solid var(--rule-strong);
+  border-right: 1.5px solid var(--rule-strong);
+  font-weight: 600;
+}
+
+.ticket__buy .btn {
+  min-width: 168px;
+}
+
+@media (max-width: 760px) {
+  .ticket {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .ticket__buy {
+    grid-column: 1 / -1;
+  }
+}
+
+/* ---------- an order ---------- */
+
+.statement {
+  max-width: 440px;
+  margin-top: 20px;
+  border-top: 2px solid var(--plum);
+}
+
+.statement__row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.statement__row dt {
+  color: var(--muted);
+}
+
+.statement__row dd {
+  text-align: right;
+}
+
+.statement__row--total {
+  border-bottom: 2px solid var(--plum);
+}
+
+.statement__row--total dt {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.statement__row--total dd {
+  font-family: var(--display);
+  font-weight: 700;
+  font-size: 1.75rem;
+  line-height: 1.2;
+}
+
+.pay {
+  max-width: 440px;
+}
+
+.pay .btn--big {
+  margin-top: 22px;
+}
+
+.pay__note {
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.outcome__title--paid {
+  color: var(--lead);
+}
+
+.outcome__title--closed {
+  color: var(--alert);
+}
+
+/* ---------- list of orders ---------- */
+
+.orders > li + li {
+  border-top: 1px solid var(--rule);
+}
+
+.order {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr) 120px 150px 120px 60px;
+  gap: 4px 16px;
+  align-items: center;
+  padding: 14px 0;
+}
+
+.order__no {
+  color: var(--plum);
+  font-weight: 600;
+}
+
+.order__amt {
+  font-family: var(--display);
+  font-weight: 700;
+  font-size: 1.1875rem;
+  text-align: right;
+}
+
+.order__go {
+  text-align: right;
+}
+
+.pager {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-top: 20px;
+}
+
+@media (max-width: 760px) {
+  .order {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'no when'
+      'what amt'
+      'chip go';
+  }
+
+  .order__no {
+    grid-area: no;
+  }
+
+  .order__what {
+    grid-area: what;
+  }
+
+  .order__chip {
+    grid-area: chip;
+  }
+
+  .order__when {
+    grid-area: when;
+    text-align: right;
+  }
+
+  .order__amt {
+    grid-area: amt;
+  }
+
+  .order__go {
+    grid-area: go;
+  }
+}
+
+/* ---------- sign in, register ---------- */
+
+.form {
+  max-width: 380px;
+}
+
+.form .btn--big {
+  margin-top: 22px;
+}
+
+.form__foot {
+  margin-top: 18px;
+}
+
+.form .notice {
+  margin-top: 16px;
+}

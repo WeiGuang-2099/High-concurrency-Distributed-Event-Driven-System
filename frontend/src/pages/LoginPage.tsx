@@ -1,123 +1,118 @@
-import { useState } from 'react';
-import { Card, Form, Input, Button, Typography, Alert, App } from 'antd';
-import { UserOutlined, LockOutlined } from '@ant-design/icons';
-import { useNavigate, useSearchParams, Link } from 'react-router-dom';
-import { login as loginApi, getCurrentUser } from '@/api/auth';
-import { useAuthStore } from '@/store/authStore';
+import { useState, type FormEvent } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { getCurrentUser, login as loginApi } from '@/api/auth';
+import { apiErrorMessage } from '@/api/client';
+import { IS_DEMO } from '@/lib/demo';
+import { toast } from '@/lib/toast';
 import { connectWebSocket } from '@/lib/websocket';
+import { useAuthStore } from '@/store/authStore';
 
-const { Title, Text } = Typography;
-
-interface LoginFormValues {
-  username: string;
-  password: string;
+/** Only a path inside this app is followed after signing in, never another site. */
+function safeRedirect(target: string | null): string {
+  return target && target.startsWith('/') && !target.startsWith('//') ? target : '/';
 }
 
 /**
- * Login page: POST /api/users/login -> store JWT -> redirect.
+ * Sign-in page: POST /api/users/login -> store the JWT -> back to where the user was going.
  */
 export default function LoginPage() {
-  const [form] = Form.useForm<LoginFormValues>();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const { message } = App.useApp();
   const setToken = useAuthStore((s) => s.setToken);
   const setUser = useAuthStore((s) => s.setUser);
-  const [loading, setLoading] = useState(false);
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const handleSubmit = async (values: LoginFormValues) => {
-    setLoading(true);
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!username.trim() || !password) {
+      setError('Enter your username and your password.');
+      return;
+    }
+    setBusy(true);
     setError(null);
     try {
-      const res = await loginApi(values);
+      const res = await loginApi({ username: username.trim(), password });
       setToken(res.token);
 
-      // Fetch full profile to enrich the auth store.
+      // Fetch the full profile to enrich the auth store.
       try {
-        const user = await getCurrentUser();
-        setUser(user);
+        setUser(await getCurrentUser());
       } catch {
-        // Profile fetch is best-effort; JWT claims are enough for basic UI.
+        // Best-effort: the claims in the JWT are enough for the pages to work.
       }
 
-      // Connect WebSocket with the new token.
-      connectWebSocket().catch((e) => console.warn('WS connect failed:', e));
+      connectWebSocket().catch((err) => console.warn('WS connect failed:', err));
 
-      const redirect = searchParams.get('redirect') || '/';
-      message.success('Login successful!');
-      navigate(redirect, { replace: true });
-    } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : 'Login failed';
-      setError(msg);
+      const me = useAuthStore.getState().user;
+      toast.success(`Signed in as ${me?.username}. Your paddle is number ${me?.id}.`);
+      navigate(safeRedirect(searchParams.get('redirect')), { replace: true });
+    } catch (err: unknown) {
+      setError(apiErrorMessage(err, 'Signing in did not work. Check that the services are running.'));
     } finally {
-      setLoading(false);
+      setBusy(false);
     }
   };
 
   return (
-    <div
-      style={{
-        minHeight: '100vh',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        background: '#f0f2f5',
-      }}
-    >
-      <Card style={{ width: 400, boxShadow: '0 4px 12px rgba(0,0,0,0.1)' }}>
-        <div style={{ textAlign: 'center', marginBottom: 24 }}>
-          <Title level={2} style={{ marginBottom: 4 }}>
-            Welcome Back
-          </Title>
-          <Text type="secondary">Sign in to your auction account</Text>
-        </div>
+    <div className="page">
+      <form className="form" onSubmit={handleSubmit} noValidate>
+        <h1 className="h1">Sign in</h1>
 
-        {error && (
-          <Alert
-            type="error"
-            message={error}
-            showIcon
-            closable
-            onClose={() => setError(null)}
-            style={{ marginBottom: 16 }}
-          />
+        {IS_DEMO && (
+          <p className="notice">
+            In this demo any username and password will sign you in. Use the name admin to see
+            the admin pages.
+          </p>
         )}
 
-        <Form
-          form={form}
-          name="login"
-          onFinish={handleSubmit}
-          autoComplete="off"
-          size="large"
-        >
-          <Form.Item
+        {searchParams.get('ended') && !error && (
+          <p className="notice">Your session has ended. Sign in again to carry on.</p>
+        )}
+
+        {error && (
+          <p className="notice notice--alert" role="alert">
+            {error}
+          </p>
+        )}
+
+        <label className="field">
+          <span className="field__label">Username</span>
+          <input
+            className="input"
             name="username"
-            rules={[{ required: true, message: 'Please input your username!' }]}
-          >
-            <Input prefix={<UserOutlined />} placeholder="Username" />
-          </Form.Item>
+            autoComplete="username"
+            autoCapitalize="none"
+            value={username}
+            onChange={(e) => setUsername(e.target.value)}
+          />
+        </label>
 
-          <Form.Item
+        <label className="field">
+          <span className="field__label">Password</span>
+          <input
+            className="input"
+            type="password"
             name="password"
-            rules={[{ required: true, message: 'Please input your password!' }]}
-          >
-            <Input.Password prefix={<LockOutlined />} placeholder="Password" />
-          </Form.Item>
+            autoComplete="current-password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
+        </label>
 
-          <Form.Item>
-            <Button type="primary" htmlType="submit" loading={loading} block>
-              Log in
-            </Button>
-          </Form.Item>
-        </Form>
+        <button type="submit" className="btn btn--big" disabled={busy}>
+          {busy ? 'Signing in' : 'Sign in'}
+        </button>
 
-        <div style={{ textAlign: 'center' }}>
-          <Text type="secondary">
-            Don't have an account? <Link to="/register">Register now</Link>
-          </Text>
-        </div>
-      </Card>
+        <p className="form__foot">
+          No account yet?{' '}
+          <Link className="textlink" to="/register">
+            Register for a paddle
+          </Link>
+        </p>
+      </form>
     </div>
   );
 }

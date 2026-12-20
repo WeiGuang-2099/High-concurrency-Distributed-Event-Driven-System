@@ -1,6 +1,8 @@
 import { Client, type StompSubscription } from '@stomp/stompjs';
 import SockJS from 'sockjs-client';
 import { TOKEN_STORAGE_KEY } from '@/api/client';
+import { demoPush } from '@/demo/push';
+import { IS_DEMO } from '@/lib/demo';
 
 /**
  * STOMP over SockJS client singleton.
@@ -14,7 +16,15 @@ import { TOKEN_STORAGE_KEY } from '@/api/client';
 
 type MessageHandler<T = unknown> = (message: T) => void;
 
-class WebSocketManager {
+/** What the pages need from a push connection. The demo hub implements it too. */
+export interface PushClient {
+  connect(token: string): Promise<void>;
+  subscribe<T = unknown>(destination: string, handler: MessageHandler<T>): () => void;
+  deactivate(): void;
+  readonly isConnected: boolean;
+}
+
+class WebSocketManager implements PushClient {
   private client: Client | null = null;
   private subscriptions = new Map<string, StompSubscription>();
   private handlers = new Map<string, Set<MessageHandler>>();
@@ -159,7 +169,7 @@ class WebSocketManager {
   }
 }
 
-export const wsManager = new WebSocketManager();
+export const wsManager: PushClient = IS_DEMO ? demoPush : new WebSocketManager();
 
 /**
  * Convenience: read token from localStorage and connect.

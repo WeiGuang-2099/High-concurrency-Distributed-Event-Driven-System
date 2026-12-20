@@ -1,20 +1,29 @@
-import { Layout } from 'antd';
 import { Outlet } from 'react-router-dom';
-import Header from './Header';
-
-const { Content } = Layout;
+import { IS_DEMO } from '@/lib/demo';
+import SiteHeader from './SiteHeader';
 
 /**
- * Main layout with header + content area (Outlet for nested routes).
+ * Shell of the bidder pages: the navigation bar and the routed page under it.
  */
 export function MainLayout() {
   return (
-    <Layout style={{ minHeight: '100vh' }}>
-      <Header />
-      <Content style={{ background: '#f0f2f5', minHeight: 'calc(100vh - 64px)' }}>
+    <>
+      <a className="skip" href="#main">
+        Skip to the page content
+      </a>
+      <SiteHeader />
+      {IS_DEMO && (
+        <div className="demobar">
+          <p className="demobar__in">
+            Demo: the backend is simulated in this browser tab and the other bidders are scripted.
+            Reloading the page starts it over.
+          </p>
+        </div>
+      )}
+      <main id="main">
         <Outlet />
-      </Content>
-    </Layout>
+      </main>
+    </>
   );
 }
 
