@@ -15,6 +15,7 @@ or other JVMs competing for CPU), the correct setup for a benchmark.
 - Infra (Docker): MySQL 8, Redis 7, Kafka (KRaft), RabbitMQ.
 - Reserve path under test: **Redis Lua** atomic check+decrement → **MySQL** (insert reservation +
   `UPDATE ... reserved_quantity+1` on the stock row) → afterCommit: Kafka event + RabbitMQ delayed message.
+  Since 2026-12-20 that `UPDATE` only matches while the row still has the units (Scenario 7).
 
 ### Launching ticket-service for the benchmark
 
@@ -246,6 +247,57 @@ Invariants on every outbox run: **0 lost bids** (790 accepted == 790 persisted),
    recovered when ports freed, and drained to `lag 0` — where the old default would have died on
    the first error.
 
+## Scenario 7 — Two doors to one stock: a buyer and an auction settlement
+
+Run 2026-12-20 (k6 v2.4.0), after every path that takes stock was moved behind one arbiter
+(ADR-0002, correction of 2026-12-20).
+
+Scenarios 1-3 only ever drove the public reserve. Stock has a second door: when an auction
+closes, auction-service calls `POST /api/tickets/internal/settle-reserve` to hold the winner's
+ticket, and a ticket type can be an auction lot and on general sale at once. `ticket-rush.js`
+gained `SETTLE_RATIO`, which sends that share of the attempts to the settlement endpoint, on the
+same ticket type as the buyers.
+
+`STOCK=100, ITERATIONS=2000, VUS=200, SETTLE_RATIO=0.5`, both builds in the same session:
+
+| | before (`eaa9426`) | after |
+|---|---|---|
+| public reserves accepted | 100 | 63 |
+| settlement reserves accepted | 49 | 37 |
+| final stock row | reserved = **149** of 100 | reserved = **100** of 100 |
+| **oversell check** | **FAIL** | **PASS** |
+| reserve_errors (5xx) | 0 | 0 |
+
+**The old build oversold by 49 and reported nothing.** No 5xx, no log line: all 149 callers got
+a 200 and a reservation. Redis admitted exactly 100 buyers, as it was built to. The settlement
+reserve checked MySQL alone, and 49 of them got in while the row still looked free. The buyers'
+`UPDATE` had no condition, so it carried the row from there to 149. The 49 is timing, not a
+bound: had the settlements all arrived first, the same run would have ended at 200.
+
+After the fix both doors pass the same Lua script and the same guarded `UPDATE`. Afterwards the
+Redis counter was 0, the row had 0 available, and there were exactly 100 `PENDING` reservations.
+Scenario 1 was re-run on the new build as well: exactly 100 of 2,000, Redis and MySQL agreeing.
+
+**Did the guard cost anything?** The guarded `UPDATE` and two `CHECK` constraints sit on the hot
+row, so the old and new builds were measured in the same session, alternating (old, new, old,
+new), each on a fresh start followed by a 2,000-reserve warm-up. "Before" is the old jar on a
+table without the constraints; "after" is the new jar with them.
+
+| build | runs | 8,000 reserves at 50 VUs, req/s | p95 |
+|---|---|---|---|
+| before (`eaa9426`) | 2 | 104.6 / 101.5 | 577 / 608 ms |
+| after | 2 | 103.6 / 105.6 | 575 / 579 ms |
+
+The ranges overlap: **the cost is below what this machine can measure.** The 4-second oversell
+burst (Scenario 1's parameters) gave p95 of 932 / 969 ms before and 1.01 s / 1.21 s / 992 ms
+after. That is a handful of short runs, and the request path for the 95% that Redis turns away
+did not change, so no conclusion is drawn from it beyond "no error, exactly 100, every time".
+
+Both builds were far slower today than in Scenarios 1-3 (about 100 req/s at 50 VUs against 282),
+and both crossed the script's latency thresholds on the oversell burst. The machine had about
+2 GB of RAM free and the service ran with a 768 MB heap cap; which of the two accounts for the
+gap was not investigated. Compare rows within a session, never across.
+
 ## Reproduce
 
 First start infra (Docker) and launch ticket-service **with the required flags** from
@@ -256,6 +308,9 @@ First start infra (Docker) and launch ticket-service **with the required flags**
 k6 run -e STOCK=100   -e ITERATIONS=2000  -e VUS=200 loadtest/ticket-rush.js
 # successful-reserve throughput (Lua)
 k6 run -e STOCK=10000 -e ITERATIONS=10000 -e VUS=200 loadtest/ticket-rush.js
+
+# two doors to one stock (Scenario 7): half the attempts go through the settlement reserve
+k6 run -e STOCK=100   -e ITERATIONS=2000  -e VUS=200 -e SETTLE_RATIO=0.5 loadtest/ticket-rush.js
 
 # head-to-head comparison: optimistic Redis-Lua vs pessimistic SELECT ... FOR UPDATE
 k6 run -e ENDPOINT=/api/tickets/reserve              -e STOCK=8000 -e ITERATIONS=8000 -e VUS=50 loadtest/ticket-rush.js
