@@ -35,6 +35,9 @@ public class SecurityConfig {
     @Bean
     public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
         http
+                // No CSRF token: this service keeps no session and sets no cookie. A caller is
+                // known only by the JWT in its Authorization header, which a browser never
+                // attaches on its own, so a forged cross-site request arrives unauthenticated.
                 .csrf(AbstractHttpConfigurer::disable)
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
