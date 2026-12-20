@@ -18,4 +18,13 @@ public class RedisConfig {
         script.setResultType(List.class);
         return script;
     }
+
+    @Bean
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    public DefaultRedisScript<List> closeAuctionScript() {
+        DefaultRedisScript<List> script = new DefaultRedisScript<>();
+        script.setLocation(new ClassPathResource("lua/close_auction.lua"));
+        script.setResultType(List.class);
+        return script;
+    }
 }

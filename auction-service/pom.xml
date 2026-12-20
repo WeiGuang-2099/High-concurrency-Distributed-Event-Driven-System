@@ -107,6 +107,14 @@
             <artifactId>kafka</artifactId>
             <scope>test</scope>
         </dependency>
+        <!-- AuctionCloseIT runs the whole service, scheduler included, against the same
+             MySQL image and schema as docker-compose: who wins a closing auction is a
+             question about what MySQL does and does not know yet. -->
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>mysql</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>

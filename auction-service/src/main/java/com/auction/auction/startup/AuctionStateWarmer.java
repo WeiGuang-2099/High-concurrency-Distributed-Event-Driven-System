@@ -70,15 +70,17 @@ public class AuctionStateWarmer implements ApplicationRunner {
     }
 
     private boolean restoreAuction(Auction auction) {
-        boolean statusRestored = Boolean.TRUE.equals(redis.opsForValue()
-                .setIfAbsent(RedisKeys.auctionStatus(auction.getId()), "ACTIVE"));
-
+        // The highest bid first, the status second, as at activation: once the status says
+        // ACTIVE a bid is accepted against whatever floor Redis holds, and none means zero.
         boolean hashRestored = false;
         String highestKey = RedisKeys.auctionHighest(auction.getId());
         if (!Boolean.TRUE.equals(redis.hasKey(highestKey))) {
             redis.opsForHash().putAll(highestKey, buildHighestHash(auction));
             hashRestored = true;
         }
+
+        boolean statusRestored = Boolean.TRUE.equals(redis.opsForValue()
+                .setIfAbsent(RedisKeys.auctionStatus(auction.getId()), "ACTIVE"));
 
         if (statusRestored || hashRestored) {
             log.warn("Restored Redis bidding state for ACTIVE auction {} (status={}, highest={})",
