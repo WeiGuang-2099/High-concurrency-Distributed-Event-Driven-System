@@ -28,7 +28,11 @@ public interface AuctionMapper extends BaseMapper<Auction> {
                             @Param("expectedStatus") String expectedStatus,
                             @Param("newStatus") String newStatus);
 
-    @Update("UPDATE auction SET status = 'SETTLED', winner_id = #{winnerId}, current_highest_bid = #{finalAmount} " +
+    // The highest-bid columns are normally filled by the bid persistor, which can be behind
+    // at the close. The result is written whole here, so a settled row never shows the
+    // winning amount next to an earlier bidder, or next to none.
+    @Update("UPDATE auction SET status = 'SETTLED', winner_id = #{winnerId}, " +
+            "current_highest_bid = #{finalAmount}, current_highest_bidder_id = #{winnerId} " +
             "WHERE id = #{id} AND status = 'ACTIVE'")
     int markSettled(@Param("id") Long id,
                     @Param("winnerId") Long winnerId,

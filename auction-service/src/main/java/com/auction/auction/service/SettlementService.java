@@ -19,9 +19,10 @@ import java.util.Map;
  *
  * <p>The saga has two forward steps: reserve the winner's stock, then create the order.
  * If order creation fails after the stock reservation succeeded, the reservation is
- * released by a compensating call. Both the participant steps and the compensation are
- * idempotent, so the scheduler can safely revert the auction to ACTIVE and retry the
- * whole saga on a later tick.
+ * released by a compensating call.
+ *
+ * <p>Nothing retries a saga that failed. The caller has recorded the winner by then and
+ * leaves the auction closed to bids; it ends up SETTLED with no order (README, Known Gaps).
  */
 @Service
 public class SettlementService {

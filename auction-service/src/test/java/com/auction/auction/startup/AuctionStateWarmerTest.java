@@ -11,6 +11,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.redis.core.HashOperations;
@@ -27,6 +28,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -119,6 +121,21 @@ class AuctionStateWarmerTest {
 
         verify(hashOps, never()).putAll(anyString(), anyMap());
         verify(valueOps, never()).set(anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("the highest bid is restored before the status, so no bid is accepted against a missing floor")
+    void restoresTheHighestBidBeforeTheStatus() {
+        Auction auction = activeAuction(42L, "100");
+        when(auctionMapper.findByStatus("ACTIVE")).thenReturn(List.of(auction));
+        when(redis.hasKey(RedisKeys.auctionHighest(42L))).thenReturn(false);
+        when(valueOps.setIfAbsent(RedisKeys.auctionStatus(42L), "ACTIVE")).thenReturn(true);
+
+        warmer.run(null);
+
+        InOrder order = inOrder(hashOps, valueOps);
+        order.verify(hashOps).putAll(eq(RedisKeys.auctionHighest(42L)), anyMap());
+        order.verify(valueOps).setIfAbsent(RedisKeys.auctionStatus(42L), "ACTIVE");
     }
 
     @Test
