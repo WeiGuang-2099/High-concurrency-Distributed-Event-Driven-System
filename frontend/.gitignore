@@ -31,3 +31,6 @@ dist-ssr
 # Environment files (keep .env.development as a template)
 .env.local
 .env.*.local
+
+# TypeScript incremental build cache
+*.tsbuildinfo

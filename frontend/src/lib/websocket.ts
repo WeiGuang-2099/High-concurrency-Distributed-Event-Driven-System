@@ -162,7 +162,8 @@ class WebSocketManager implements PushClient {
         const payload = JSON.parse(message.body);
         handlerSet.forEach((h) => h(payload));
       } catch (e) {
-        console.error(`[WS] Failed to parse message on ${destination}:`, e);
+        // The destination is passed as an argument, not built into the format string.
+        console.error('[WS] Failed to parse message on %s:', destination, e);
       }
     });
     this.subscriptions.set(destination, sub);

@@ -214,6 +214,11 @@ Known gaps, found in a full review of this codebase and not fixed yet:
   moments may not have reached MySQL, so an earlier, lower bid can win.
 - **Settlement recovery.** When settlement fails, the revert does not put the auction back into
   a state the scheduler will retry.
+- **A lot can be created with no ticket type, and then cannot settle.** `POST /api/admin/auctions`
+  accepts a request without `ticketTypeId` (the load test creates its lots that way). When such
+  a lot closes with a bid, settlement has no ticket to reserve and fails, which runs into the
+  gap above: the lot is left `SETTLED` with a winner, no order is created and no event is
+  published, so nobody is told. The admin form requires the field; the API does not.
 - **Payment.** The result of the `PAYING → PAID` compare-and-set is not enforced.
 - **Stock paths other than the main reserve.** The reserve `UPDATE` in MySQL has no availability
   guard of its own and relies on Redis having decided; and the settlement reserve does not debit

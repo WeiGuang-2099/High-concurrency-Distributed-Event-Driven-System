@@ -16,7 +16,9 @@ export function useStompSubscription<T = unknown>(
 ): void {
   // Keep the latest handler in a ref so we don't resubscribe on every render.
   const handlerRef = useRef(handler);
-  handlerRef.current = handler;
+  useEffect(() => {
+    handlerRef.current = handler;
+  }, [handler]);
 
   useEffect(() => {
     if (!destination) return;

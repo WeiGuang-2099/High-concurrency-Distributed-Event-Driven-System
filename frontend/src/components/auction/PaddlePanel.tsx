@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { isBiddable, nextBids, type Stage } from '@/lib/auction';
 import { formatMoney } from '@/lib/money';
@@ -119,10 +119,12 @@ export function PaddlePanel(props: PaddlePanelProps) {
   const [otherError, setOtherError] = useState<string | null>(null);
 
   // A typed amount is measured against the price to beat; once that moves it is stale.
-  useEffect(() => {
+  const [pricedAt, setPricedAt] = useState(price);
+  if (pricedAt !== price) {
+    setPricedAt(price);
     setOtherAmount('');
     setOtherError(null);
-  }, [price]);
+  }
 
   const leading = myUserId != null && leaderId === myUserId;
   const biddable = isBiddable(stage);
