@@ -46,3 +46,46 @@ two systems. That obligation is real and shows up in three places in this repo:
 A row lock would have needed none of that. This is a throughput-for-complexity trade, and it is
 only worth it because these two paths are the contended ones. Everything else in the system uses
 ordinary transactions.
+
+## Correction, 2026-12-20: the record had no veto, and stock had a second door
+
+The decision above says that MySQL remains the system of record and the Lua script is the
+admission controller in front of it. As first shipped, two things made that less true than it
+reads.
+
+**The MySQL write did not check anything.** After Redis admitted a reserve, the service ran
+`UPDATE ticket_stock SET reserved_quantity = reserved_quantity + ?` with no condition. The
+system of record recorded whatever Redis had decided. Had Redis ever been wrong (a counter
+rebuilt from stale data, writes lost in a crash, a key edited by hand), the row would have gone
+past its total and nothing would have objected.
+
+**Settlement took stock without telling Redis.** The auction settlement reserved the winner's
+ticket in MySQL only. A ticket type can be an auction lot and on general sale at once, so Redis
+went on offering a ticket that was already gone, and the unconditional `UPDATE` then sold it a
+second time. This needed no concurrency at all: one settlement followed by one purchase on a
+ticket type with a stock of one. The load tests could not have found it, because they only ever
+drove one path.
+
+What changed:
+
+- There is one statement that takes stock, `incrementReservedIfAvailable`, and it only matches
+  while `total - reserved - sold` covers the request. The unconditional variant is deleted. A
+  miss after Redis said yes is logged as a disagreement between the two stores and the request
+  is refused.
+- Every path that takes stock runs both steps: the Lua script, then the guarded `UPDATE`. The
+  settlement reserve and its release now move the Redis counter as well.
+- `ticket_stock` carries two `CHECK` constraints (no negative quantity, and
+  `reserved + sold <= total`). The service does not rely on them. They are there for a code path
+  that does not exist yet and for statements typed into a console.
+- The exception is deliberate: the pessimistic-lock endpoint used only for the benchmark in
+  Scenario 3 still leaves Redis out, because measuring a path without Redis is its purpose. It
+  uses the same guarded statement, so it cannot oversell; what it can do is leave Redis
+  over-reporting, which costs later requests a wasted round trip to MySQL.
+
+The rule this leaves behind: Redis may be wrong in either direction and the worst outcome is a
+refused request or an unsold ticket, never an oversold one. What is still missing is anything
+that notices drift while the service runs. The counters are rebuilt from MySQL only at startup.
+
+Tests: `StockArbiterIT` (the two-door case, Redis over-reporting, the constraints, a mixed
+concurrent run) and `SettleReservationIT`. Each fix was reverted on its own to check that a test
+failed without it.
