@@ -63,8 +63,18 @@ function maskUsername(username: string): string {
   return `${username[0]}***${username[username.length - 1]}`;
 }
 
+/**
+ * A number in [0, 1), as Math.random() gives. Nothing the script decides is a secret, so the
+ * source does not matter to the demo. This one is used because code scanning reports
+ * Math.random() wherever its result picks the account that is written into a record, as it
+ * does when a scripted bidder is chosen.
+ */
+function random(): number {
+  return crypto.getRandomValues(new Uint32Array(1))[0] / 2 ** 32;
+}
+
 function between(min: number, max: number): number {
-  return min + Math.random() * (max - min);
+  return min + random() * (max - min);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -521,14 +531,14 @@ function scriptedBid(now: number): void {
   });
   // Otherwise the lot nearest its hammer, most of the time: that is where a room gets busy.
   const soonest = [...open].sort((a, b) => a.endAt - b.endAt)[0];
-  const lot = led[0] ?? (Math.random() < 0.6 ? soonest : open[Math.floor(Math.random() * open.length)]);
+  const lot = led[0] ?? (random() < 0.6 ? soonest : open[Math.floor(random() * open.length)]);
 
   const price = topBid(lot)?.amount ?? lot.startingPrice;
   const leader = topBid(lot)?.bidderId;
   const rivals = SCRIPTED.filter((u) => u.id !== leader);
-  const bidder = rivals[Math.floor(Math.random() * rivals.length)];
+  const bidder = rivals[Math.floor(random() * rivals.length)];
   const steps = nextBids(price, 2);
-  const amount = Math.random() < 0.75 || steps[1] > lot.ceiling ? steps[0] : steps[1];
+  const amount = random() < 0.75 || steps[1] > lot.ceiling ? steps[0] : steps[1];
 
   try {
     placeBid(bidder, lot.id, amount);
@@ -636,8 +646,8 @@ function scriptedSale(now: number): void {
   // Small allocations are left for the visitor to buy the last of.
   const selling = stocks.filter((s) => s.totalQuantity >= 20 && s.availableQuantity > 3);
   if (selling.length === 0) return;
-  const stock = selling[Math.floor(Math.random() * selling.length)];
-  const quantity = 1 + Math.floor(Math.random() * 3);
+  const stock = selling[Math.floor(random() * selling.length)];
+  const quantity = 1 + Math.floor(random() * 3);
   stock.availableQuantity -= quantity;
   stock.soldQuantity += quantity;
   demoPush.publish(`/topic/ticket/${stock.eventId}/reserved`, {
