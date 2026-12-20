@@ -82,6 +82,21 @@ class TicketStockServiceImplTest {
         }
     }
 
+    /**
+     * Simulate transaction rollback - triggers all afterCompletion callbacks
+     */
+    private void simulateRollback() {
+        List<TransactionSynchronization> syncs = TransactionSynchronizationManager.getSynchronizations();
+        for (TransactionSynchronization sync : syncs) {
+            sync.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK);
+        }
+    }
+
+    private void redisAdmitsTheRequest() {
+        when(redis.execute(eq(reserveTicketScript), anyList(), any(Object[].class)))
+                .thenReturn(Arrays.asList(1L, "OK"));
+    }
+
     // ==================== reserve ====================
 
     @Nested
@@ -108,6 +123,7 @@ class TicketStockServiceImplTest {
             stock.setReservedQuantity(0);
             stock.setSoldQuantity(0);
             when(stockMapper.findByEventIdAndTicketType(100L, "VIP")).thenReturn(stock);
+            when(stockMapper.incrementReservedIfAvailable(1L, 2)).thenReturn(1);
 
             doAnswer(invocation -> {
                 Reservation r = invocation.getArgument(0);
@@ -123,7 +139,33 @@ class TicketStockServiceImplTest {
             assertThat(response.getTicketType()).isEqualTo("VIP");
             assertThat(response.getQuantity()).isEqualTo(2);
 
-            verify(stockMapper).incrementReserved(1L, 2);
+            verify(stockMapper).incrementReservedIfAvailable(1L, 2);
+        }
+
+        @Test
+        @DisplayName("Redis放行但MySQL守卫未命中 - 抛400，不发事件，回滚时把Redis退回")
+        void reserve_mysqlGuardRefuses_throws400AndGivesRedisBack() {
+            ReserveRequest request = new ReserveRequest();
+            request.setEventId(100L);
+            request.setTicketType("VIP");
+            request.setQuantity(2);
+
+            redisAdmitsTheRequest();
+
+            // Redis believed in stock that the row does not have: 100 of 100 already reserved.
+            TicketStock stock = new TicketStock(1L, 100L, "VIP", PRICE, 100, 100, 0, 0, null, null);
+            when(stockMapper.findByEventIdAndTicketType(100L, "VIP")).thenReturn(stock);
+            when(stockMapper.incrementReservedIfAvailable(1L, 2)).thenReturn(0);
+
+            assertThatThrownBy(() -> ticketStockService.reserve(1L, request))
+                    .isInstanceOf(BusinessException.class)
+                    .satisfies(ex -> assertThat(((BusinessException) ex).getCode()).isEqualTo(400));
+
+            verify(eventProducer, never()).publishStockReserved(anyLong(), anyString(), anyLong(), anyLong(), anyInt());
+
+            // The exception rolls the transaction back, and the rollback hands Redis its units.
+            simulateRollback();
+            verify(redis).execute(eq(releaseTicketScript), eq(List.of("stock:100:VIP")), eq("2"));
         }
 
         @Test
@@ -142,7 +184,7 @@ class TicketStockServiceImplTest {
                     .satisfies(ex -> assertThat(((BusinessException) ex).getCode()).isEqualTo(400));
 
             verify(reservationMapper, never()).insert(any());
-            verify(stockMapper, never()).incrementReserved(anyLong(), anyInt());
+            verify(stockMapper, never()).incrementReservedIfAvailable(anyLong(), anyInt());
         }
 
         @Test
@@ -208,6 +250,7 @@ class TicketStockServiceImplTest {
 
             TicketStock stock = new TicketStock(1L, 100L, "VIP", PRICE, 100, 0, 0, 0, null, null);
             when(stockMapper.findByEventIdAndTicketType(100L, "VIP")).thenReturn(stock);
+            when(stockMapper.incrementReservedIfAvailable(1L, 2)).thenReturn(1);
 
             doAnswer(invocation -> {
                 Reservation r = invocation.getArgument(0);
@@ -246,11 +289,35 @@ class TicketStockServiceImplTest {
 
             when(reservationMapper.findByIdAndUserId(1L, 1L)).thenReturn(reservation);
             when(reservationMapper.updateStatusIfPending(1L, "CONFIRMED")).thenReturn(1);
+            when(stockMapper.decrementReservedAndIncrementSold(10L, 2)).thenReturn(1);
 
             ticketStockService.confirm(1L, 1L);
 
             verify(reservationMapper).updateStatusIfPending(1L, "CONFIRMED");
             verify(stockMapper).decrementReservedAndIncrementSold(10L, 2);
+            verify(eventProducer).publishStockConfirmed(1L, 1L);
+        }
+
+        @Test
+        @DisplayName("库存行并未持有这笔预订 - 抛500，不算作已售，不发事件")
+        void confirm_stockRowDoesNotHoldTheReservation_fails() {
+            Reservation reservation = new Reservation();
+            reservation.setId(1L);
+            reservation.setStockId(10L);
+            reservation.setUserId(1L);
+            reservation.setQuantity(2);
+            reservation.setStatus(ReservationStatus.PENDING);
+
+            when(reservationMapper.findByIdAndUserId(1L, 1L)).thenReturn(reservation);
+            when(reservationMapper.updateStatusIfPending(1L, "CONFIRMED")).thenReturn(1);
+            // reserved_quantity is lower than this reservation's quantity: the UPDATE matches nothing.
+            when(stockMapper.decrementReservedAndIncrementSold(10L, 2)).thenReturn(0);
+
+            assertThatThrownBy(() -> ticketStockService.confirm(1L, 1L))
+                    .isInstanceOf(BusinessException.class)
+                    .satisfies(ex -> assertThat(((BusinessException) ex).getCode()).isEqualTo(500));
+
+            verify(eventProducer, never()).publishStockConfirmed(anyLong(), anyLong());
         }
 
         @Test
@@ -503,11 +570,12 @@ class TicketStockServiceImplTest {
     class SettleReserveTest {
 
         @Test
-        @DisplayName("正常结算预留 - 有库存时成功")
+        @DisplayName("正常结算预留 - Redis和MySQL都扣减")
         void settleReserve_success() {
             TicketStock stock = new TicketStock(1L, 100L, "VIP", PRICE, 100, 10, 0, 0, null, null);
 
             when(stockMapper.selectById(1L)).thenReturn(stock);
+            redisAdmitsTheRequest();
             when(stockMapper.incrementReservedIfAvailable(1L, 1)).thenReturn(1);
 
             doAnswer(invocation -> {
@@ -519,35 +587,46 @@ class TicketStockServiceImplTest {
             Long reservationId = ticketStockService.settleReserve(1L, 5L, 1);
 
             assertThat(reservationId).isEqualTo(77L);
+            // Same Redis counter the public reserve path uses, so the two cannot both sell it.
+            verify(redis).execute(eq(reserveTicketScript), eq(List.of("stock:100:VIP")), eq("1"));
             verify(stockMapper).incrementReservedIfAvailable(1L, 1);
         }
 
         @Test
-        @DisplayName("库存不足 - 抛出400异常")
+        @DisplayName("Redis说没有库存 - 抛出400异常，不碰MySQL")
         void settleReserve_outOfStock_throws400() {
             TicketStock stock = new TicketStock(1L, 100L, "VIP", PRICE, 100, 95, 5, 0, null, null);
             // available = 100 - 95 - 5 = 0
 
             when(stockMapper.selectById(1L)).thenReturn(stock);
+            when(redis.execute(eq(reserveTicketScript), anyList(), any(Object[].class)))
+                    .thenReturn(Arrays.asList(-1L, "OUT_OF_STOCK"));
 
             assertThatThrownBy(() -> ticketStockService.settleReserve(1L, 5L, 1))
                     .isInstanceOf(BusinessException.class)
                     .satisfies(ex -> assertThat(((BusinessException) ex).getCode()).isEqualTo(400));
+
+            verify(reservationMapper, never()).insert(any());
+            verify(stockMapper, never()).incrementReservedIfAvailable(anyLong(), anyInt());
         }
 
         @Test
-        @DisplayName("并发耗尽 - 读到有库存但守卫UPDATE未命中时抛400（原子防超卖）")
-        void settleReserve_concurrentDepletion_throws400() {
-            // Read shows 1 available, but a concurrent settle takes it before our UPDATE:
-            // the guarded increment matches 0 rows and the reserve must fail, not oversell.
-            TicketStock stock = new TicketStock(1L, 100L, "VIP", PRICE, 100, 99, 0, 0, null, null);
+        @DisplayName("Redis放行但MySQL守卫未命中 - 抛400，回滚时把Redis退回")
+        void settleReserve_mysqlGuardRefuses_throws400AndGivesRedisBack() {
+            // Redis admitted the request, but the row has nothing left: the guarded increment
+            // matches 0 rows and the reserve must fail, not oversell.
+            TicketStock stock = new TicketStock(1L, 100L, "VIP", PRICE, 100, 100, 0, 0, null, null);
 
             when(stockMapper.selectById(1L)).thenReturn(stock);
+            redisAdmitsTheRequest();
             when(stockMapper.incrementReservedIfAvailable(1L, 1)).thenReturn(0);
 
             assertThatThrownBy(() -> ticketStockService.settleReserve(1L, 5L, 1))
                     .isInstanceOf(BusinessException.class)
                     .satisfies(ex -> assertThat(((BusinessException) ex).getCode()).isEqualTo(400));
+
+            simulateRollback();
+            verify(redis).execute(eq(releaseTicketScript), eq(List.of("stock:100:VIP")), eq("1"));
         }
 
         @Test
@@ -558,6 +637,83 @@ class TicketStockServiceImplTest {
             assertThatThrownBy(() -> ticketStockService.settleReserve(999L, 5L, 1))
                     .isInstanceOf(BusinessException.class)
                     .satisfies(ex -> assertThat(((BusinessException) ex).getCode()).isEqualTo(404));
+        }
+
+        @Test
+        @DisplayName("服务初始化中 - 抛出503异常，不动Redis")
+        void settleReserve_notReady_throws503() {
+            // Until the warmer has rebuilt the Redis counters from MySQL they cannot be trusted.
+            TicketStockServiceImpl unreadyService = new TicketStockServiceImpl(
+                    redis, reserveTicketScript, releaseTicketScript,
+                    stockMapper, reservationMapper, eventProducer, rabbitTemplate);
+
+            assertThatThrownBy(() -> unreadyService.settleReserve(1L, 5L, 1))
+                    .isInstanceOf(BusinessException.class)
+                    .satisfies(ex -> assertThat(((BusinessException) ex).getCode()).isEqualTo(503));
+
+            verify(redis, never()).execute(eq(reserveTicketScript), anyList(), any(Object[].class));
+        }
+    }
+
+    // ==================== settleRelease ====================
+
+    @Nested
+    @DisplayName("settleRelease() 结算预留的补偿")
+    class SettleReleaseTest {
+
+        @Test
+        @DisplayName("正常补偿 - MySQL释放，提交后才退Redis")
+        void settleRelease_releasesMySqlAndThenRedis() {
+            Reservation reservation = new Reservation();
+            reservation.setId(77L);
+            reservation.setStockId(10L);
+            reservation.setQuantity(2);
+            reservation.setStatus(ReservationStatus.PENDING);
+            TicketStock stock = new TicketStock(10L, 100L, "VIP", PRICE, 100, 2, 0, 0, null, null);
+
+            when(reservationMapper.findById(77L)).thenReturn(reservation);
+            when(reservationMapper.updateStatusIfPending(77L, "CANCELLED")).thenReturn(1);
+            when(stockMapper.selectById(10L)).thenReturn(stock);
+
+            ticketStockService.settleRelease(77L);
+
+            verify(stockMapper).decrementReserved(10L, 2);
+            // Not before the commit: a rollback would leave Redis with stock MySQL still holds.
+            verify(redis, never()).execute(eq(releaseTicketScript), anyList(), any(Object[].class));
+
+            simulateCommit();
+            verify(redis).execute(eq(releaseTicketScript), eq(List.of("stock:100:VIP")), eq("2"));
+        }
+
+        @Test
+        @DisplayName("重复补偿 - 预留已不是PENDING时什么都不做")
+        void settleRelease_alreadyReleased_doesNothing() {
+            Reservation reservation = new Reservation();
+            reservation.setId(77L);
+            reservation.setStockId(10L);
+            reservation.setQuantity(2);
+            reservation.setStatus(ReservationStatus.CANCELLED);
+
+            when(reservationMapper.findById(77L)).thenReturn(reservation);
+            when(reservationMapper.updateStatusIfPending(77L, "CANCELLED")).thenReturn(0);
+
+            ticketStockService.settleRelease(77L);
+
+            verify(stockMapper, never()).decrementReserved(anyLong(), anyInt());
+            simulateCommit();
+            verify(redis, never()).execute(eq(releaseTicketScript), anyList(), any(Object[].class));
+        }
+
+        @Test
+        @DisplayName("预留不存在 - 视为已释放")
+        void settleRelease_unknownReservation_doesNothing() {
+            when(reservationMapper.findById(999L)).thenReturn(null);
+
+            ticketStockService.settleRelease(999L);
+
+            verify(stockMapper, never()).decrementReserved(anyLong(), anyInt());
+            simulateCommit();
+            verify(redis, never()).execute(eq(releaseTicketScript), anyList(), any(Object[].class));
         }
     }
 }

@@ -15,7 +15,15 @@ CREATE TABLE IF NOT EXISTS `ticket_stock` (
     `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     PRIMARY KEY (`id`),
-    INDEX `idx_ticket_stock_event_id` (`event_id`)
+    INDEX `idx_ticket_stock_event_id` (`event_id`),
+    -- Last line of defence against oversell. The service takes stock with a guarded UPDATE
+    -- (TicketStockMapper.incrementReservedIfAvailable), so these should never fire; they are
+    -- here so that no statement, from a future code path or typed by hand, can leave the row
+    -- claiming more tickets than exist. MySQL enforces CHECK from 8.0.16.
+    CONSTRAINT `chk_ticket_stock_non_negative`
+        CHECK (`total_quantity` >= 0 AND `reserved_quantity` >= 0 AND `sold_quantity` >= 0),
+    CONSTRAINT `chk_ticket_stock_not_oversold`
+        CHECK (`reserved_quantity` + `sold_quantity` <= `total_quantity`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `reservation` (

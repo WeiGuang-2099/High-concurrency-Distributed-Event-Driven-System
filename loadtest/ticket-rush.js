@@ -11,11 +11,16 @@
 //   STOCK       total stock to create     (default 100)
 //   VUS         concurrent virtual users  (default 200)
 //   ITERATIONS  total reserve attempts    (default 2000)
+//   SETTLE_RATIO share of attempts (0..1) sent to the auction settlement reserve
+//               (/api/tickets/internal/settle-reserve) instead of ENDPOINT, on the
+//               same ticket type (default 0). Stock has two doors, a buyer and a
+//               settlement; this drives both at once to prove they share one count.
 //
 // Examples:
 //   oversell proof:  k6 run -e STOCK=100   -e ITERATIONS=2000  ticket-rush.js
 //   throughput:      k6 run -e STOCK=20000 -e ITERATIONS=20000 ticket-rush.js
 //   pessimistic:     k6 run -e ENDPOINT=/api/tickets/reserve-pessimistic ... ticket-rush.js
+//   two doors:       k6 run -e STOCK=100 -e ITERATIONS=2000 -e SETTLE_RATIO=0.5 ticket-rush.js
 
 import http from 'k6/http';
 import { Counter, Trend } from 'k6/metrics';
@@ -26,9 +31,12 @@ const ENDPOINT   = __ENV.ENDPOINT || '/api/tickets/reserve';
 const STOCK      = parseInt(__ENV.STOCK || '100', 10);
 const VUS        = parseInt(__ENV.VUS || '200', 10);
 const ITERATIONS = parseInt(__ENV.ITERATIONS || '2000', 10);
+const SETTLE_RATIO = parseFloat(__ENV.SETTLE_RATIO || '0');
+const SETTLE_EVERY = SETTLE_RATIO > 0 ? Math.round(1 / SETTLE_RATIO) : 0;   // every Nth attempt settles
 const TYPE       = 'VIP';
 
 const success    = new Counter('reserve_success');
+const settled    = new Counter('settle_success');
 const outOfStock = new Counter('reserve_out_of_stock');
 const errors     = new Counter('reserve_errors');
 const reserveDur = new Trend('reserve_duration', true);
@@ -59,18 +67,26 @@ export function setup() {
     { headers: ADMIN });
   const code = safeCode(r);
   if (code !== 200) throw new Error(`stock create failed (code=${code}): ${r.body}`);
-  console.log(`setup: eventId=${eventId} stock=${STOCK} endpoint=${ENDPOINT} vus=${VUS} iterations=${ITERATIONS}`);
-  return { eventId };
+  const stockId = r.json('data.stockId');
+  console.log(`setup: eventId=${eventId} stockId=${stockId} stock=${STOCK} endpoint=${ENDPOINT} vus=${VUS} iterations=${ITERATIONS} settleRatio=${SETTLE_RATIO}`);
+  return { eventId, stockId };
 }
 
 export default function (data) {
-  const uid = (exec.scenario.iterationInTest % 100000) + 1;
-  const res = http.post(`${BASE}${ENDPOINT}`,
-    JSON.stringify({ eventId: data.eventId, ticketType: TYPE, quantity: 1 }),
-    { headers: { 'Content-Type': 'application/json', 'X-User-Id': String(uid), 'X-Username': `u${uid}`, 'X-User-Roles': 'USER' } });
+  const n = exec.scenario.iterationInTest;
+  const uid = (n % 100000) + 1;
+  const settle = SETTLE_EVERY > 0 && n % SETTLE_EVERY === 0;
+  const res = settle
+    // What auction-service sends when a lot closes with a winner. Service-to-service: no user headers.
+    ? http.post(`${BASE}/api/tickets/internal/settle-reserve`,
+        JSON.stringify({ ticketTypeId: data.stockId, winnerId: uid, quantity: 1 }),
+        { headers: { 'Content-Type': 'application/json' } })
+    : http.post(`${BASE}${ENDPOINT}`,
+        JSON.stringify({ eventId: data.eventId, ticketType: TYPE, quantity: 1 }),
+        { headers: { 'Content-Type': 'application/json', 'X-User-Id': String(uid), 'X-Username': `u${uid}`, 'X-User-Roles': 'USER' } });
   reserveDur.add(res.timings.duration);
   const code = safeCode(res);
-  if (code === 200) success.add(1);
+  if (code === 200) { if (settle) settled.add(1); else success.add(1); }
   else if (code === 400) outOfStock.add(1);   // out of stock = expected business rejection, not an error
   else errors.add(1);
 }

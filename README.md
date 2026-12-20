@@ -94,9 +94,11 @@ User → Gateway → Ticket Service
                      │     (returns immediately if insufficient)
                      │
                      ├─ 2. MySQL transaction: insert reservation + increment reserved_count
+                     │     (an UPDATE that only matches while the row has the units)
                      │     + insert StockReservedEvent into the outbox table (same tx)
-                     │     └─ If MySQL rolls back → the event row rolls back with it,
-                     │        and Redis is compensated via the afterCompletion hook
+                     │     └─ If MySQL rolls back, or the UPDATE matches nothing → the
+                     │        event row rolls back with it, and Redis is compensated via
+                     │        the afterCompletion hook
                      │
                      ├─ 3. OutboxRelay (polls) → publishes to Kafka → stamps sent_at
                      │     └─ Event Store consumes → appends to MongoDB
@@ -163,8 +165,9 @@ Scheduler (every 1s):
 Ticket oversell prevention uses a two-layer approach:
 
 - **Redis Lua script** (`reserve_ticket.lua`) performs an atomic check-and-decrement. If `stock < quantity`, it returns immediately without modifying state. This handles thousands of concurrent requests with zero oversell.
-- **MySQL transaction** then creates the reservation record and increments `reserved_quantity`. If the MySQL transaction fails and rolls back, a `TransactionSynchronization.afterCompletion` hook compensates Redis by incrementing the stock back.
-- The compensation runs **after** the MySQL commit/rollback decision, so a reserve that fails in MySQL gives its Redis stock back rather than leaking it.
+- **MySQL transaction** then creates the reservation record and increments `reserved_quantity` with an `UPDATE` that only matches while the row still has the units (`... WHERE total - reserved - sold >= ?`). Redis decides who gets in; MySQL has the last word. If Redis ever admits a request the row cannot cover, the request is refused, and a `CHECK` constraint on the table backs the same rule against any statement that does not go through the service.
+- If the MySQL transaction fails and rolls back, a `TransactionSynchronization.afterCompletion` hook compensates Redis by incrementing the stock back. The compensation runs **after** the MySQL commit/rollback decision, so a reserve that fails in MySQL gives its Redis stock back rather than leaking it.
+- **Every path that takes stock goes through both steps**, the auction settlement's reserve included. A ticket type can be an auction lot and on general sale at once, and a path that took its ticket from MySQL alone would leave Redis offering it to buyers.
 
 ### 2. Atomic Bid Validation with Redis Lua
 
@@ -194,7 +197,7 @@ moves to "Holds" only when a test that fails without the fix is in the repositor
 
 | Guarantee | Status | Evidence |
 |-----------|--------|----------|
-| Concurrent reserves on the Redis-Lua path do not oversell | Holds | `ConcurrentReserveIT`, k6 `ticket-rush.js` |
+| Stock is not oversold, whichever path takes it: a buyer's reserve, an auction settlement, both at once, or a statement run by hand | Holds. The benchmark-only pessimistic endpoint leaves Redis out on purpose, which costs accuracy in Redis but not correctness (see below) | `ConcurrentReserveIT`, `StockArbiterIT`, `SettleReservationIT`, the `CHECK` constraints on `ticket_stock`, k6 `ticket-rush.js` |
 | An accepted bid is not lost (201 means durably recorded) | Holds, bounded by Redis AOF `everysec`: a hard Redis crash can lose up to about a second | `BidOutboxIT`, k6 `auction-bid.js` post-run invariant |
 | A ticket event is published if and only if its business change committed | Holds | `OutboxIT` (the mechanism), `OutboxRelayScheduleIT` (the scheduled relay actually running) |
 | A consumed event is either handled or dead-lettered, never skipped | Holds for event-store and notification | `EventStorePipelineIT`, `ProjectionErrorHandlingTest`, `NotificationPipelineIT` |
@@ -220,9 +223,15 @@ Known gaps, found in a full review of this codebase and not fixed yet:
   gap above: the lot is left `SETTLED` with a winner, no order is created and no event is
   published, so nobody is told. The admin form requires the field; the API does not.
 - **Payment.** The result of the `PAYING → PAID` compare-and-set is not enforced.
-- **Stock paths other than the main reserve.** The reserve `UPDATE` in MySQL has no availability
-  guard of its own and relies on Redis having decided; and the settlement reserve does not debit
-  Redis.
+- **The pessimistic-lock benchmark endpoint does not tell Redis.** `reserve-pessimistic` exists
+  only for the head-to-head load test and takes stock from MySQL alone. After it has run on a
+  ticket type, Redis over-reports that type: the normal reserve then lets requests in that the
+  guarded `UPDATE` refuses. Nothing is oversold, but each such request costs a MySQL round trip
+  until the service restarts and rebuilds the counters. The gateway does not route the endpoint.
+- **Redis and MySQL are reconciled only at startup.** If the two counters drift while the service
+  runs, a refused request is logged at `ERROR` and nothing corrects Redis until the next restart.
+  Drift in that direction (Redis too high) cannot oversell. Drift the other way (Redis too low)
+  leaves tickets unsold, and nothing reports it.
 - **An auction win is never turned into an issued ticket.** Settlement reserves the lot's ticket
   and creates the winner's order, but that order does not carry the reservation, so paying it
   confirms nothing: the lot stays `reserved` and never becomes `sold`. Buying a ticket directly
@@ -266,12 +275,14 @@ The two hot write paths — ticket reserve (flash sale) and auction bid — are 
 | Scenario | Setup | Result |
 |----------|-------|--------|
 | **Oversell correctness** | 200 concurrent VUs · 2,000 reserve attempts on 100 stock | **Exactly 100 sold, 0 oversold, 0 server errors** · p99 683 ms · ~921 req/s |
+| **Two paths to one stock** | 200 VUs · 2,000 attempts on 100 stock, half through the public reserve and half through the auction settlement reserve | **Exactly 100 held (63 buyers + 37 settlements), Redis == MySQL** · the same run on the build before the fix held 149 and reported no error |
 | **Sustained throughput** | 200 VUs · 10,000 reserves on one hot stock row | **10,000 / 10,000 succeeded, 0 oversold** · ~261 req/s · p99 1.17 s |
 | **Optimistic vs pessimistic** | 50 VUs · 8,000 reserves · Redis-Lua vs `SELECT … FOR UPDATE` | **Redis-Lua ~282 req/s vs pessimistic ~185 req/s (~1.5x)** · both 0 oversold |
 | **Auction bid throughput** | 200 VUs · 20,000 bids on **one** auction (pure-Redis Lua CAS, async outbox→Kafka→MySQL persistence) | **~2,400–3,560 bids/s** depending on machine state, p95 71 ms, 0 errors · **0 lost bids** · Redis == MySQL snapshot == max bid row |
 | **Gateway rate limiting** | Through the gateway: 1 user at 30 req/s vs 5 users at 2 req/s each (per-user Redis token bucket: 5/s + burst 10) | **Abuser: 106 of 601 passed (theory 110), 495 got 429; compliant users: zero 429s** |
 
 - **Oversell is verified by a post-run invariant** (`reserved + sold ≤ total`), not assumed — and on every recorded run the Redis decrement count matched MySQL's `reserved_quantity`, so the two stores stayed in step under saturation.
+- **The oversell proof used to drive one door.** Stock is also taken when an auction settles, and a ticket type can be a lot and on sale at once. Driving both at the same time oversold the previous build by 49 on 100 with no error anywhere; the fix (one arbiter for every path, a guarded `UPDATE`, `CHECK` constraints) cost nothing this machine could measure in a same-session A/B. See Scenario 7 in the report.
 - **The optimistic/pessimistic comparison quantifies a design tradeoff:** moving the contention check into a Redis Lua script shortens how long each request holds the MySQL row lock, yielding ~1.5x throughput over `SELECT … FOR UPDATE` at equal correctness.
 - **The bid path shows the other end of the spectrum (~10x the reserve success path):** a reserve success writes MySQL synchronously on the request thread (~261 req/s); a bid touches only Redis (Lua compare-and-set on the highest-bid hash) and defers durability to an outbox → relay → Kafka → consumer → MySQL. The post-run invariant proves the deferral is safe: every accepted bid reached MySQL and all three views of the highest price converged.
 - **The bid throughput is a range, not a number, and the range is the honest part.** Adding the outbox looked like a 30% regression against the previously recorded ~3,560 bids/s — until the old code was re-measured *in the same session* and scored 2,512–3,004 on the same loaded laptop. The outbox's cost is below this machine's run-to-run noise; the ~3,560 reflects a cleaner machine, not a faster design. Only ~4% of requests (the accepted ones) reach the outbox write at all. Numbers here are only comparable within a session — see [Scenario 6](loadtest/REPORT.md).
@@ -393,6 +404,20 @@ ALTER TABLE ticket_db.ticket_stock
   ADD COLUMN price DECIMAL(10, 2) NOT NULL DEFAULT 0.00 AFTER ticket_type;
 ```
 
+The same goes for the two `CHECK` constraints that keep a stock row from being oversold. The
+service does not depend on them, but a volume created before they existed does not have that
+last line of defence until they are added:
+
+```sql
+ALTER TABLE ticket_db.ticket_stock
+  ADD CONSTRAINT chk_ticket_stock_non_negative
+    CHECK (total_quantity >= 0 AND reserved_quantity >= 0 AND sold_quantity >= 0),
+  ADD CONSTRAINT chk_ticket_stock_not_oversold
+    CHECK (reserved_quantity + sold_quantity <= total_quantity);
+```
+
+MySQL refuses the statement if a row already breaks one of them, which is worth knowing about.
+
 ### Access Points
 
 | Service | URL |
@@ -507,7 +532,7 @@ JWT is checked on the STOMP `CONNECT` frame.
 
 ### Unit Tests
 
-217 unit tests across 6 services, all passing. The count is what JUnit reports, so each case
+223 unit tests across 6 services, all passing. The count is what JUnit reports, so each case
 of a parameterised test counts once; most of the gateway's are of that kind (one case per path
 shape).
 
@@ -521,7 +546,7 @@ shape).
 | auction-service | `BidHistoryServiceImplTest` | 9 | Username masking (6 length cases), bid history query, bid time returned as an instant |
 | auction-service | `SettlementServiceTest` | 5 | Saga success, compensation on order failure, no compensation on reserve failure, original error preserved |
 | auction-service | `AuctionStateWarmerTest` | 4 | Rebuilding Redis bidding state from MySQL on startup |
-| ticket-service | `TicketStockServiceImplTest` | 22 | Reserve (success/out-of-stock/not-found/not-ready), confirm, cancel, settle, stock calculation, price stored and returned |
+| ticket-service | `TicketStockServiceImplTest` | 28 | Reserve (success/out-of-stock/not-found/not-ready, and refused by the MySQL guard after Redis let it in), confirm (and a stock row that is not holding the units), cancel, settlement reserve and release through Redis, stock calculation, price stored and returned |
 | ticket-service | `CreateTicketRequestValidationTest` | 4 | A ticket type needs a price that is positive and fits the column |
 | order-service | `OrderServiceImplTest` | 30 | Create, pay (success/failure/idempotent/CAS), cancel, expire, state machine transitions |
 | event-store-service | `EventStoreConsumerTest` | 3 | Append failure propagates (retry/DLT), never ack-and-drop |
@@ -538,7 +563,7 @@ mvn test
 
 ### Integration Tests (Testcontainers)
 
-202 tests across 12 classes, run by `mvn verify` against real MySQL / Redis / Kafka / MongoDB /
+207 tests across 13 classes, run by `mvn verify` against real MySQL / Redis / Kafka / MongoDB /
 RabbitMQ containers; 163 of them are the cases of `GatewayAllowListIT`, one per path or
 endpoint. These exist because the failures worth catching here are the ones a mock cannot have:
 at-least-once redelivery, a dead consumer, a broker that is down.
@@ -561,7 +586,8 @@ one test did not, and turned out to be blind to the exact value it was written t
 | Service | Test | What it pins down |
 |---------|------|-------------------|
 | ticket-service | `ConcurrentReserveIT` | 200 threads vs 100 stock: zero oversell, Redis == MySQL |
-| ticket-service | `SettleReservationIT` | Saga participant is an idempotent compensation |
+| ticket-service | `StockArbiterIT` | A settlement and a buyer cannot both have the last ticket; the MySQL guard refuses when Redis over-reports; the table refuses an oversold row; a confirm fails whole if the row is not holding the units; both paths at once on one ticket type sell exactly the stock |
+| ticket-service | `SettleReservationIT` | The settlement reserve and its release move Redis and MySQL together, and a repeated release gives the stock back once |
 | ticket-service | `StockReleaseTimeoutIT` | The 30-min timeout over a real delayed exchange; poison and failing messages dead-letter instead of looping forever |
 | ticket-service | `OutboxIT` | Event row commits with the reserve, rolls back with it, and survives an unreachable broker |
 | ticket-service | `OutboxRelayScheduleIT` | The relay runs on its real schedule: a reservation's event reaches Kafka with nobody calling the relay |
@@ -609,7 +635,7 @@ k6 run --local-ips=127.0.0.2,127.0.0.3,127.0.0.4,127.0.0.5 -e ITERATIONS=20000 -
 | P5 | Event log (MongoDB append-only, CQRS projections, replay) | Done |
 | P6 | Frontend (React SPA, WebSocket notifications) | Done |
 | P7 | Observability (distributed tracing, structured logging, rate limiting) | Micrometer+Brave+Zipkin tracing, structured JSON logging to ELK, and gateway per-user rate limiting (Spring Cloud Gateway RequestRateLimiter + Redis token bucket) done; Kibana dashboards pending |
-| P8 | Testing (unit, integration, K6 load tests) | Done — 217 unit tests + 202 Testcontainers integration tests (`mvn verify`) + an end-to-end smoke script (`scripts/golden-path.mjs`) + k6 load tests (zero oversell, optimistic-vs-pessimistic, gateway rate limiting, auction-bid throughput with no-lost-bids invariant) |
+| P8 | Testing (unit, integration, K6 load tests) | Done — 223 unit tests + 207 Testcontainers integration tests (`mvn verify`) + an end-to-end smoke script (`scripts/golden-path.mjs`) + k6 load tests (zero oversell, optimistic-vs-pessimistic, gateway rate limiting, auction-bid throughput with no-lost-bids invariant) |
 | P9 | README, architecture decision records, demo guide | This README + [8 ADRs](docs/adr/); rendered diagrams and demo guide pending |
 | P10 | Event durability (transactional outbox) | Bid path done (Redis Stream, [ADR-0005](docs/adr/0005-redis-stream-outbox-for-bid-durability.md)); ticket path done (MySQL table, [ADR-0007](docs/adr/0007-transactional-outbox-for-mysql-backed-paths.md)); **order and auction lifecycle events still publish after their MySQL write and keep the dual-write gap** |
 | P11 | Cloud deployment (AWS, Terraform) | Not started |
