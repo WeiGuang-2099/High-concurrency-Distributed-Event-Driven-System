@@ -227,8 +227,8 @@ class GatewayAllowListIT {
                 new Endpoint("PUT", "/api/notifications/65f1c0ffee65f1c0ffee65f1/read", "notification-service", false),
 
                 // SockJS: the browser cannot attach an Authorization header to these, so they
-                // are public at the HTTP layer; notification-service checks the JWT on the
-                // STOMP CONNECT frame.
+                // are public at the HTTP layer; notification-service checks every STOMP frame
+                // instead, and the one that opens a session, CONNECT or STOMP, needs a JWT.
                 new Endpoint("GET", "/ws/notifications/info?t=1731400000000", "notification-service", true),
                 new Endpoint("GET", "/ws/notifications/123/abcd0123/websocket", "notification-service", true),
                 new Endpoint("GET", "/ws/notifications/123/abcd0123/eventsource", "notification-service", true),

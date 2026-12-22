@@ -268,8 +268,9 @@ Known gaps, found in a full review of this codebase and not fixed yet:
 - **A push session belongs to whoever knows its id.** SockJS puts a random session id in the URL
   (`/ws/notifications/{server}/{session}/websocket`) and hands a live session over to a second
   connection that asks for the same id, without a token. The second client then hears what the
-  first one subscribed to, and the first hears nothing more. The id is too long to guess, but a
-  URL is not a place for a secret. A plain WebSocket endpoint would not have the problem.
+  first one subscribed to, and the first hears nothing more. The frontend asks for ids of 32
+  random characters (160 bits), too long to guess, but a URL is not a place for a secret. A plain
+  WebSocket endpoint would not have the problem.
 - **No page lists the events with tickets on sale.** `/tickets/{eventId}` is reached by URL
   (the seed script prints the ones it creates). The admin dashboard shows auction figures only:
   there is no endpoint that lets an admin read other users' orders.
@@ -321,7 +322,7 @@ The two hot write paths — ticket reserve (flash sale) and auction bid — are 
 docker-compose up -d
 ```
 
-This starts 10 containers: MySQL, Redis, MongoDB, Kafka (KRaft), RabbitMQ, Zipkin, Elasticsearch, Logstash, Kibana. Wait ~2 minutes for all health checks to pass.
+This starts 9 containers: MySQL, Redis, MongoDB, Kafka (KRaft), RabbitMQ, Zipkin, Elasticsearch, Logstash, Kibana. Wait ~2 minutes for all health checks to pass.
 
 ### Build and Run Services
 
@@ -546,9 +547,10 @@ Real-time notifications are pushed over STOMP on a SockJS endpoint, `/ws/notific
 through the gateway (`http://localhost:8080/ws/notifications`). A browser cannot attach an
 `Authorization` header to the handshake, so these routes are public at the HTTP layer and the
 JWT is checked on the frame that opens the session: `CONNECT`, or `STOMP`, which the protocol
-defines as the same thing. After that a client can subscribe to topics, each by its name, and do
-nothing else. Whatever it tries to publish is refused, and so is a pattern such as `/topic/**`:
-the client gets an `ERROR` frame and the connection is closed.
+defines as the same thing. After that a client can subscribe to destinations under `/topic/`,
+each by its full name, and do nothing else. Whatever it tries to publish is refused, and so is a
+subscription to a pattern such as `/topic/**` or to anything outside `/topic/`: the client gets an
+`ERROR` frame and the connection is closed.
 
 Topics are shared by everyone signed in, so they are meant to carry only what the API shows to
 everyone signed in (the bidder's name in the bid push is the exception, see the known gaps).
@@ -595,7 +597,7 @@ mvn test
 
 ### Integration Tests (Testcontainers)
 
-253 tests across 15 classes, run by `mvn verify` against real MySQL / Redis / Kafka / MongoDB /
+260 tests across 15 classes, run by `mvn verify` against real MySQL / Redis / Kafka / MongoDB /
 RabbitMQ containers; 163 of them are the cases of `GatewayAllowListIT`, one per path or
 endpoint. These exist because the failures worth catching here are the ones a mock cannot have:
 at-least-once redelivery, a dead consumer, a broker that is down.
@@ -639,7 +641,7 @@ id. No test noticed. A review did, and the case is a test now.
 | gateway-service | `GatewayRateLimitIT` | Per-user token bucket with real Redis and real JWTs; the two paths that used to go around it (`/{service-id}/**`, an empty path segment) reach nothing; a listed route whose service is down is 503 |
 | gateway-service | `GatewayAllowListIT` | The route table is exactly the allow-list; every listed endpoint reaches its own service and needs a token unless marked public; unlisted, internal and non-canonical requests are refused and never forwarded; bad tokens are 401; identity headers come only from the token |
 | notification-service | `NotificationPipelineIT` | A Kafka event becomes a stored notification through the real listeners and is not dead-lettered; one whose handling keeps failing is dead-lettered after its retries and logged |
-| notification-service | `StompPushAuthIT` | No session opens without a valid token, by either verb, and none opens again once it has ended; a message from a client is refused and reaches nobody, over WebSocket or HTTP, signed in or not; a subscription names one topic; a real event still reaches a signed-in watcher; ticket pushes carry no buyer and no reservation; the browser client's other frames do not end its session |
+| notification-service | `StompPushAuthIT` | No session opens without a valid token, by either verb, and none opens again once it has ended; a message from a client is refused and reaches nobody, over WebSocket or HTTP, signed in or not; a subscription names one destination, and only under `/topic/`; a real event still reaches a signed-in watcher; ticket pushes carry no buyer and no reservation; the browser client's other frames do not end its session |
 
 ```bash
 mvn verify          # unit + integration (needs Docker)
@@ -677,8 +679,8 @@ k6 run --local-ips=127.0.0.2,127.0.0.3,127.0.0.4,127.0.0.5 -e ITERATIONS=20000 -
 | P5 | Event log (MongoDB append-only, CQRS projections, replay) | Done |
 | P6 | Frontend (React SPA, WebSocket notifications) | Done |
 | P7 | Observability (distributed tracing, structured logging, rate limiting) | Micrometer+Brave+Zipkin tracing, structured JSON logging to ELK, and gateway per-user rate limiting (Spring Cloud Gateway RequestRateLimiter + Redis token bucket) done; Kibana dashboards pending |
-| P8 | Testing (unit, integration, K6 load tests) | Done — 245 unit tests + 253 Testcontainers integration tests (`mvn verify`) + an end-to-end smoke script (`scripts/golden-path.mjs`) + k6 load tests (zero oversell, optimistic-vs-pessimistic, gateway rate limiting, auction-bid throughput with no-lost-bids invariant) |
-| P9 | README, architecture decision records, demo guide | This README + [8 ADRs](docs/adr/); rendered diagrams and demo guide pending |
+| P8 | Testing (unit, integration, K6 load tests) | Done — 245 unit tests + 260 Testcontainers integration tests (`mvn verify`) + an end-to-end smoke script (`scripts/golden-path.mjs`) + k6 load tests (zero oversell, optimistic-vs-pessimistic, gateway rate limiting, auction-bid throughput with no-lost-bids invariant) |
+| P9 | README, architecture decision records, demo guide | This README + [9 ADRs](docs/adr/); rendered diagrams and demo guide pending |
 | P10 | Event durability (transactional outbox) | Bid path done (Redis Stream, [ADR-0005](docs/adr/0005-redis-stream-outbox-for-bid-durability.md)); ticket path done (MySQL table, [ADR-0007](docs/adr/0007-transactional-outbox-for-mysql-backed-paths.md)); **order and auction lifecycle events still publish after their MySQL write and keep the dual-write gap** |
 | P11 | Cloud deployment (AWS, Terraform) | Not started |
 

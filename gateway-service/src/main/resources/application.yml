@@ -150,9 +150,10 @@ spring:
 
         # SockJS/STOMP endpoint: the info probe, the WebSocket transport, and the HTTP
         # fallbacks sockjs-client switches to when a proxy blocks WebSocket. Public at the
-        # HTTP layer because a browser cannot attach an Authorization header to these;
-        # notification-service checks the JWT on the STOMP CONNECT frame instead
-        # (WebSocketAuthInterceptor).
+        # HTTP layer because a browser cannot attach an Authorization header to these.
+        # notification-service checks every STOMP frame instead (WebSocketAuthInterceptor):
+        # the one that opens a session, CONNECT or STOMP, needs a valid JWT, and after that
+        # a client can only subscribe to topics.
         - id: notification-sockjs-get
           uri: lb://notification-service
           predicates:
