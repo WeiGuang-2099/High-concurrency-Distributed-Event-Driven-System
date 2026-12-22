@@ -21,7 +21,7 @@ public interface TicketStockService {
 
     TicketStockResponse createTicketStock(CreateTicketRequest request);
 
-    Long settleReserve(Long ticketTypeId, Long userId, int quantity);
+    Long settleReserve(Long auctionId, Long ticketTypeId, Long userId, int quantity);
 
     void settleRelease(Long reservationId);
 }

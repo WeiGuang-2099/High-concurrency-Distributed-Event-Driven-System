@@ -69,7 +69,7 @@ export function setup() {
   if (code !== 200) throw new Error(`stock create failed (code=${code}): ${r.body}`);
   const stockId = r.json('data.stockId');
   console.log(`setup: eventId=${eventId} stockId=${stockId} stock=${STOCK} endpoint=${ENDPOINT} vus=${VUS} iterations=${ITERATIONS} settleRatio=${SETTLE_RATIO}`);
-  return { eventId, stockId };
+  return { eventId, stockId, firstAuctionId: Math.floor(eventId / 1000) * 1e6 };
 }
 
 export default function (data) {
@@ -78,8 +78,9 @@ export default function (data) {
   const settle = SETTLE_EVERY > 0 && n % SETTLE_EVERY === 0;
   const res = settle
     // What auction-service sends when a lot closes with a winner. Service-to-service: no user headers.
+    // An auction gets one ticket however often it asks, so every attempt is an auction of its own.
     ? http.post(`${BASE}/api/tickets/internal/settle-reserve`,
-        JSON.stringify({ ticketTypeId: data.stockId, winnerId: uid, quantity: 1 }),
+        JSON.stringify({ auctionId: data.firstAuctionId + n, ticketTypeId: data.stockId, winnerId: uid, quantity: 1 }),
         { headers: { 'Content-Type': 'application/json' } })
     : http.post(`${BASE}${ENDPOINT}`,
         JSON.stringify({ eventId: data.eventId, ticketType: TYPE, quantity: 1 }),

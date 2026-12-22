@@ -24,11 +24,12 @@ public class InternalTicketController {
     @PostMapping("/settle-reserve")
     public ResponseEntity<ApiResponse<Map<String, Object>>> settleReserve(
             @RequestBody Map<String, Object> body) {
+        Long auctionId = Long.parseLong(body.get("auctionId").toString());
         Long ticketTypeId = Long.parseLong(body.get("ticketTypeId").toString());
         Long winnerId = Long.parseLong(body.get("winnerId").toString());
         int quantity = Integer.parseInt(body.get("quantity").toString());
 
-        Long reservationId = ticketStockService.settleReserve(ticketTypeId, winnerId, quantity);
+        Long reservationId = ticketStockService.settleReserve(auctionId, ticketTypeId, winnerId, quantity);
 
         Map<String, Object> result = new HashMap<>();
         result.put("reservationId", reservationId);

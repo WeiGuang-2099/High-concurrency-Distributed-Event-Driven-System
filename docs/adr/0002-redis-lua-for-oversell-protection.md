@@ -73,7 +73,9 @@ What changed:
   miss after Redis said yes is logged as a disagreement between the two stores and the request
   is refused.
 - Every path that takes stock runs both steps: the Lua script, then the guarded `UPDATE`. The
-  settlement reserve and its release now move the Redis counter as well.
+  settlement reserve and its release now move the Redis counter as well. (Since
+  [ADR-0010](0010-settlement-goes-forward.md) the settlement does the two in the other order: a
+  winner must not lose a ticket because the count in Redis is too low.)
 - `ticket_stock` carries two `CHECK` constraints (no negative quantity, and
   `reserved + sold <= total`). The service does not rely on them. They are there for a code path
   that does not exist yet and for statements typed into a console.

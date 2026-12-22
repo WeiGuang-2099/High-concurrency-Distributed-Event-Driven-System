@@ -160,7 +160,7 @@ class OrderServiceImplTest {
                 Order order = invocation.getArgument(0);
                 order.setId(1L);
                 return 1;
-            }).when(orderMapper).insert(any(Order.class));
+            }).when(orderMapper).insertForAuction(any(Order.class));
 
             OrderResponse response = orderService.createFromAuction(
                     100L, 5L, new BigDecimal("500.00"));

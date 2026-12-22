@@ -1,9 +1,10 @@
 // Stands in for ticket-service and order-service while auction-close.js drives
-// auction-service on its own. Settling a lot calls both; without something to answer, the
-// saga fails and the run ends with a lot that has a winner and no order.
+// auction-service on its own. Settling a lot calls both; without something to answer, the lot
+// stays in SETTLING, being retried, and the run never sees it settled.
 //
-// It answers the three calls the settlement saga makes and prints each order it is asked to
-// create, which is the amount the lot actually went for.
+// It answers the two calls a settlement makes and prints each order it is asked to create,
+// which is the amount the lot actually went for. For a settlement that runs into trouble see
+// settlement-outage.mjs.
 //
 //   node loadtest/settlement-stub.mjs [port]      (default 18090)
 import { createServer } from 'node:http';
@@ -22,8 +23,6 @@ createServer((req, res) => {
     };
     if (req.method === 'POST' && req.url === '/api/tickets/internal/settle-reserve') {
       ok({ reservationId: ++reservations });
-    } else if (req.method === 'POST' && req.url === '/api/tickets/internal/settle-release') {
-      ok(null);
     } else if (req.method === 'POST' && req.url === '/api/orders/internal/auction') {
       console.log(`order requested: ${body}`);
       ok({ orderId: ++orders });

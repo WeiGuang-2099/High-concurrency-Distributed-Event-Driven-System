@@ -10,7 +10,7 @@ const { RangePicker } = DatePicker;
 interface FormValues {
   eventName: string;
   description?: string;
-  ticketTypeId?: number;
+  ticketTypeId: number;
   startingPrice: number;
   timeRange: [dayjs.Dayjs, dayjs.Dayjs];
 }
@@ -68,8 +68,6 @@ export default function CreateAuctionPage() {
             <Input.TextArea rows={3} placeholder="Auction description" maxLength={1000} />
           </Form.Item>
 
-          {/* Required here although the service accepts a lot without one: when such a lot
-              closes, settlement fails at the ticket service and the winner gets no order. */}
           <Form.Item
             name="ticketTypeId"
             label="Linked Ticket Type ID"

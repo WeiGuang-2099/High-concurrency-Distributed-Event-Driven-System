@@ -30,12 +30,16 @@ CREATE TABLE IF NOT EXISTS `reservation` (
     `id` BIGINT NOT NULL AUTO_INCREMENT,
     `stock_id` BIGINT NOT NULL,
     `user_id` BIGINT NOT NULL,
+    -- The auction whose winner this ticket is held for; NULL when a buyer reserved it.
+    `auction_id` BIGINT DEFAULT NULL,
     `quantity` INT NOT NULL,
     `status` ENUM('PENDING', 'CONFIRMED', 'CANCELLED', 'EXPIRED') NOT NULL DEFAULT 'PENDING',
     `expire_at` DATETIME NOT NULL,
     `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     PRIMARY KEY (`id`),
+    -- One ticket per auction, however often its settlement asks for one. NULLs do not collide.
+    UNIQUE KEY `uk_reservation_auction_id` (`auction_id`),
     INDEX `idx_reservation_stock_id` (`stock_id`),
     INDEX `idx_reservation_user_id` (`user_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

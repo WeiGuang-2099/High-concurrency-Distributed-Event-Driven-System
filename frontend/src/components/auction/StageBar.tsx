@@ -21,6 +21,7 @@ const STEP_OF: Record<Stage, number> = {
   twice: 2,
   closing: 3,
   sold: 3,
+  onhold: 3,
   passed: 3,
   withdrawn: 3,
 };
@@ -81,7 +82,10 @@ export function StageBar({ auction, stage, secondsLeft, opensAt, deadline }: Sta
 function lastStep(auction: Auction, stage: Stage, deadline: number): { name: string; note: string } {
   switch (stage) {
     case 'closing':
-      return { name: 'Hammer falling', note: 'Counting the final bids' };
+      return {
+        name: 'Hammer falling',
+        note: auction.status === 'SETTLING' ? 'Completing the sale' : 'Counting the final bids',
+      };
     case 'sold':
       return {
         name: 'Sold',
@@ -90,6 +94,8 @@ function lastStep(auction: Auction, stage: Stage, deadline: number): { name: str
             ? `For ${formatMoney(auction.currentHighestBid)}`
             : 'To the highest bidder',
       };
+    case 'onhold':
+      return { name: 'On hold', note: 'The sale could not be completed' };
     case 'passed':
       return { name: 'Passed in', note: 'Closed without a bid' };
     case 'withdrawn':

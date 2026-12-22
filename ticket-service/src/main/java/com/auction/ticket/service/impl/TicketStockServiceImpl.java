@@ -17,6 +17,7 @@ import com.auction.ticket.service.TicketStockService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
@@ -236,14 +237,19 @@ public class TicketStockServiceImpl implements TicketStockService {
     }
 
     /**
-     * Reserves the auction winner's ticket. It takes stock the same way {@link #reserve} does,
-     * Redis first and then the guarded UPDATE, because a ticket type can be both an auction lot
-     * and on general sale: if settlement took its ticket from MySQL alone, Redis would go on
-     * offering it to buyers.
+     * Reserves the auction winner's ticket, once per auction. auction-service repeats this
+     * request until it has an answer, so any call may be one that was served before. It then
+     * gets the reservation of that time, and no stock moves.
+     *
+     * <p>MySQL alone says whether there is a ticket. {@link #reserve} asks Redis first, to keep
+     * a crowd of buyers off the row, and a buyer who is turned away because the count in Redis
+     * is too low can live with that. A winner could not: every repeat would be told the same,
+     * and in the end the lot is given up over a ticket that is there. So here Redis is not
+     * asked, only told.
      */
     @Override
     @Transactional
-    public Long settleReserve(Long ticketTypeId, Long userId, int quantity) {
+    public Long settleReserve(Long auctionId, Long ticketTypeId, Long userId, int quantity) {
         requireReady();
 
         TicketStock stock = stockMapper.selectById(ticketTypeId);
@@ -251,31 +257,85 @@ public class TicketStockServiceImpl implements TicketStockService {
             throw new BusinessException(404, "Ticket stock not found");
         }
 
-        final String stockKey = RedisKeys.stock(stock.getEventId(), stock.getTicketType());
-        takeFromRedis(stockKey, quantity);
-
         Reservation reservation = new Reservation();
         reservation.setStockId(stock.getId());
         reservation.setUserId(userId);
+        reservation.setAuctionId(auctionId);
         reservation.setQuantity(quantity);
         reservation.setStatus(ReservationStatus.PENDING);
         reservation.setExpireAt(LocalDateTime.now().plusMinutes(RESERVATION_TIMEOUT_MINUTES));
-        reservationMapper.insert(reservation);
+        try {
+            // Before any stock is touched. The unique key on auction_id lets one request
+            // through, and makes a second one for the same auction wait here for its outcome.
+            // If stock came first, the second would find the last ticket gone, taken by the
+            // first, and tell the winner that there is none.
+            reservationMapper.insert(reservation);
+        } catch (DuplicateKeyException servedBefore) {
+            return reservationHeldFor(auctionId, stock.getId(), userId);
+        }
 
-        takeFromMySql(stock.getId(), stockKey, quantity);
+        if (stockMapper.incrementReservedIfAvailable(stock.getId(), quantity) == 0) {
+            throw new BusinessException(400, "Out of stock");
+        }
 
-        log.info("Settle-reserved {} tickets for stockId={}, userId={}, reservationId={}",
-                quantity, stock.getId(), userId, reservation.getId());
+        // The ticket type can be on general sale too, and Redis must stop offering this ticket.
+        final String stockKey = RedisKeys.stock(stock.getEventId(), stock.getTicketType());
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                countDownInRedis(stockKey, quantity);
+            }
+        });
+
+        log.info("Settle-reserved {} tickets for auctionId={}, stockId={}, userId={}, reservationId={}",
+                quantity, auctionId, stock.getId(), userId, reservation.getId());
 
         return reservation.getId();
     }
 
     /**
-     * Compensation for {@link #settleReserve}: releases a settlement reservation when the
-     * downstream order creation failed, in both stores, since settleReserve took from both.
-     * Idempotent via {@code updateStatusIfPending}: a reservation that is already
-     * CANCELLED/CONFIRMED is a no-op, so the saga can retry the release safely and Redis is
-     * given the units back exactly once.
+     * Tells Redis about units that MySQL has given to somebody who did not come through Redis.
+     *
+     * <p>The count can go below zero for a moment, when Redis has just admitted a buyer for the
+     * same unit. MySQL refuses that buyer, who then hands back to Redis what they took, and the
+     * count is right again. If Redis cannot be told, it offers a unit too many from here on, and
+     * MySQL refuses whoever comes for it.
+     */
+    private void countDownInRedis(String stockKey, int quantity) {
+        try {
+            redis.opsForValue().decrement(stockKey, quantity);
+        } catch (Exception e) {
+            log.error("Redis was not told about a settlement's ticket and still offers it; MySQL does not: "
+                    + "key={}, qty={}", stockKey, quantity, e);
+        }
+    }
+
+    /**
+     * What an earlier request reserved for this auction. The answer means "this ticket is held
+     * for the winner", so it is refused if the reservation was given back in the meantime, or
+     * if it is not this winner's.
+     */
+    private Long reservationHeldFor(Long auctionId, Long stockId, Long userId) {
+        Reservation existing = reservationMapper.findByAuctionIdForShare(auctionId);
+        boolean held = existing.getStatus() == ReservationStatus.PENDING
+                || existing.getStatus() == ReservationStatus.CONFIRMED;
+        if (!held || !existing.getUserId().equals(userId) || !existing.getStockId().equals(stockId)) {
+            log.error("Auction {} already has a reservation, and it does not hold stockId={} for userId={}: {}",
+                    auctionId, stockId, userId, existing);
+            throw new BusinessException(409, "This auction's reservation is not held for this winner");
+        }
+        log.info("Settle-reserve for auctionId={} was served before: reservationId={}",
+                auctionId, existing.getId());
+        return existing.getId();
+    }
+
+    /**
+     * Gives back what {@link #settleReserve} took, in both stores. The settlement itself never
+     * does this: it holds on to the ticket and retries (docs/adr/0010). It is for a winner who
+     * is not going to get the ticket after all, and nothing calls it for that yet.
+     *
+     * <p>Idempotent via {@code updateStatusIfPending}: a reservation that is already
+     * CANCELLED/CONFIRMED is a no-op, so Redis is given the units back exactly once.
      */
     @Override
     @Transactional
@@ -383,13 +443,15 @@ public class TicketStockServiceImpl implements TicketStockService {
     }
 
     /**
-     * First half of taking stock, shared by every path that goes through Redis: the Lua script
-     * checks and decrements the counter atomically, so concurrent requests cannot both be
-     * admitted for the last unit. Throws when Redis refuses.
+     * First half of taking stock for a buyer: the Lua script checks and decrements the counter
+     * atomically, so concurrent requests cannot both be admitted for the last unit. Throws when
+     * Redis refuses.
      *
      * <p>A Spring transaction does not cover Redis. So once Redis has given the units, the
      * caller's transaction is watched, and if it does not commit they are handed back. The hook
-     * is registered here, before any MySQL work, so that every later failure is covered.
+     * is registered here, before any MySQL work, so that every later failure is covered. An
+     * answer that comes too late is not: then Redis may have counted down for nobody, and offers
+     * a unit too few until the warmer runs again.
      */
     @SuppressWarnings("unchecked")
     private void takeFromRedis(String stockKey, int quantity) {
@@ -432,16 +494,19 @@ public class TicketStockServiceImpl implements TicketStockService {
     /**
      * Second half of taking stock, and the one with the last word: the UPDATE matches only
      * while the row still has the units. Redis has admitted this request already, so a miss
-     * here means the two stores disagree (Redis lost writes in a crash, or stock was taken
-     * without going through Redis). MySQL is the record, so the request is refused. Its
-     * transaction rolls back and the hook from {@link #takeFromRedis} returns what it took;
-     * nothing here tries to repair the Redis counter, which the warmer does on restart.
+     * here means that it did not know better. Either a settlement has just taken the ticket,
+     * which Redis hears after the commit, or the two stores disagree for good (Redis lost
+     * writes in a crash, or stock was taken without Redis being told). MySQL is the record, so
+     * the request is refused. Its transaction rolls back and the hook from
+     * {@link #takeFromRedis} returns what it took; nothing here tries to repair the Redis
+     * counter, which the warmer does on restart.
      */
     private void takeFromMySql(Long stockId, String stockKey, int quantity) {
         int rows = stockMapper.incrementReservedIfAvailable(stockId, quantity);
         if (rows == 0) {
-            log.error("Redis admitted a reserve that MySQL has no stock for; the two counters disagree: "
-                    + "stockId={}, key={}, qty={}", stockId, stockKey, quantity);
+            log.warn("Redis admitted a reserve that MySQL has no stock for. A settlement can have taken it "
+                    + "at the same moment; if this repeats, the two counters disagree: stockId={}, key={}, qty={}",
+                    stockId, stockKey, quantity);
             throw new BusinessException(400, "Out of stock");
         }
     }

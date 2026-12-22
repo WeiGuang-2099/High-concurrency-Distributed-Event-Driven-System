@@ -8,6 +8,23 @@ spring:
     # Centralized config from config-server; optional so the service still boots
     # on the local defaults below when the config server is down.
     import: optional:configserver:${CONFIG_SERVER_URL:http://localhost:8888}
+  task:
+    scheduling:
+      pool:
+        # A thread for each @Scheduled method: opening lots, closing them, settling them, and
+        # reclaiming the bid outbox. The default is one for all of them, and then a settlement
+        # that waits for another service keeps lots open that are due to close.
+        size: 4
+  cloud:
+    openfeign:
+      client:
+        config:
+          default:
+            # The settlement's two calls. The default is to wait 60 s for an answer. Both must
+            # be over well within the 30 s that SettlementScheduler claims a lot for, and
+            # asking again is cheap.
+            connect-timeout: 1000
+            read-timeout: 5000
   # Local profile defaults (overridden by config-server in production)
   datasource:
     driver-class-name: com.mysql.cj.jdbc.Driver
@@ -32,6 +49,11 @@ spring:
       retries: 5
       properties:
         max.in.flight.requests.per.connection: 5
+        # How long sending an event may hold up the thread that sends it. A producer that has
+        # not been in touch with Kafka lately has to reach it first, and by default waits a
+        # minute for that. The threads here open and close lots, and a lot takes bids until it
+        # is closed.
+        max.block.ms: 5000
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
       value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
     consumer:

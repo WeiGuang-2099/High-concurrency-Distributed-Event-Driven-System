@@ -3,112 +3,136 @@ package com.auction.auction.service;
 import com.auction.auction.client.OrderFeignClient;
 import com.auction.auction.client.TicketFeignClient;
 import com.auction.common.dto.ApiResponse;
+import feign.FeignException;
+import feign.Request;
+import feign.RequestTemplate;
+import feign.Response;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+/**
+ * Which failures mean "there is no ticket" and which mean "nobody knows". The first can end a
+ * settlement for good, so nothing else may be taken for it.
+ */
 @ExtendWith(MockitoExtension.class)
-@DisplayName("SettlementService - 拍卖结算补偿式 Saga")
+@DisplayName("SettlementService - one attempt and how it can end")
 class SettlementServiceTest {
+
+    private static final Long AUCTION_ID = 100L;
+    private static final Long WINNER_ID = 7L;
+    private static final Long TICKET_TYPE_ID = 55L;
+    private static final BigDecimal AMOUNT = new BigDecimal("199.00");
 
     @Mock private TicketFeignClient ticketFeignClient;
     @Mock private OrderFeignClient orderFeignClient;
 
     @InjectMocks private SettlementService settlementService;
 
-    private static final Long AUCTION_ID = 100L;
-    private static final Long WINNER_ID = 7L;
-    private static final Long TICKET_TYPE_ID = 55L;
-    private static final BigDecimal AMOUNT = new BigDecimal("199.00");
-    private static final Long RESERVATION_ID = 9001L;
-
-    private ApiResponse<Map<String, Object>> reserveOk() {
-        return ApiResponse.success(Map.of("reservationId", RESERVATION_ID));
-    }
-
-    @Test
-    @DisplayName("两步都成功时不触发补偿,且不抛异常")
-    void happyPath_noCompensation() {
-        when(ticketFeignClient.settleReserve(any())).thenReturn(reserveOk());
-        when(orderFeignClient.createAuctionOrder(any())).thenReturn(ApiResponse.success(Map.of("orderId", 1L)));
-
+    private void settle() {
         settlementService.settle(AUCTION_ID, WINNER_ID, AMOUNT, TICKET_TYPE_ID);
-
-        verify(ticketFeignClient).settleReserve(any());
-        verify(orderFeignClient).createAuctionOrder(any());
-        verify(ticketFeignClient, never()).settleRelease(any());
     }
 
-    @Test
-    @DisplayName("建单失败时释放已预留库存(补偿),然后抛出异常")
-    void orderFails_compensatesReservation() {
-        when(ticketFeignClient.settleReserve(any())).thenReturn(reserveOk());
-        when(orderFeignClient.createAuctionOrder(any()))
-                .thenReturn(ApiResponse.error(500, "order db down"));
-
-        assertThatThrownBy(() ->
-                settlementService.settle(AUCTION_ID, WINNER_ID, AMOUNT, TICKET_TYPE_ID))
-                .isInstanceOf(RuntimeException.class);
-
-        // The reserved stock for THIS reservation must be released.
-        verify(ticketFeignClient).settleRelease(eq(Map.of("reservationId", RESERVATION_ID)));
-    }
-
-    @Test
-    @DisplayName("建单抛异常(如 Feign 超时)时同样触发补偿")
-    void orderThrows_compensatesReservation() {
-        when(ticketFeignClient.settleReserve(any())).thenReturn(reserveOk());
-        when(orderFeignClient.createAuctionOrder(any()))
-                .thenThrow(new RuntimeException("feign timeout"));
-
-        assertThatThrownBy(() ->
-                settlementService.settle(AUCTION_ID, WINNER_ID, AMOUNT, TICKET_TYPE_ID))
-                .isInstanceOf(RuntimeException.class);
-
-        verify(ticketFeignClient).settleRelease(eq(Map.of("reservationId", RESERVATION_ID)));
-    }
-
-    @Test
-    @DisplayName("库存预留失败时直接抛出,且不调用建单或补偿")
-    void reserveFails_noOrderNoCompensation() {
+    private void ticketIsReserved() {
         when(ticketFeignClient.settleReserve(any()))
-                .thenReturn(ApiResponse.error(400, "Out of stock"));
+                .thenReturn(ApiResponse.success(Map.of("reservationId", 9001L)));
+    }
 
-        assertThatThrownBy(() ->
-                settlementService.settle(AUCTION_ID, WINNER_ID, AMOUNT, TICKET_TYPE_ID))
-                .isInstanceOf(RuntimeException.class);
-
-        verify(orderFeignClient, never()).createAuctionOrder(any());
-        verify(ticketFeignClient, never()).settleRelease(any());
+    /** What Feign throws when the other service answers with this HTTP status. */
+    private static FeignException answered(int status) {
+        Request request = Request.create(Request.HttpMethod.POST, "/", Map.of(), null,
+                StandardCharsets.UTF_8, new RequestTemplate());
+        return FeignException.errorStatus("call",
+                Response.builder().status(status).request(request).headers(Map.of()).build());
     }
 
     @Test
-    @DisplayName("补偿调用本身失败时不掩盖原始结算异常")
-    void compensationFails_originalErrorStillPropagates() {
-        when(ticketFeignClient.settleReserve(any())).thenReturn(reserveOk());
-        when(orderFeignClient.createAuctionOrder(any()))
-                .thenReturn(ApiResponse.error(500, "order db down"));
-        when(ticketFeignClient.settleRelease(any()))
-                .thenThrow(new RuntimeException("release feign down"));
+    @DisplayName("the ticket first, then the order, both for this auction and this winner")
+    void bothSteps() {
+        ticketIsReserved();
+        when(orderFeignClient.createAuctionOrder(any())).thenReturn(ApiResponse.success(Map.of("id", 1L)));
 
-        assertThatThrownBy(() ->
-                settlementService.settle(AUCTION_ID, WINNER_ID, AMOUNT, TICKET_TYPE_ID))
-                .isInstanceOf(RuntimeException.class)
-                .hasMessageContaining("Order creation failed");
+        settle();
 
-        verify(ticketFeignClient).settleRelease(any());
+        verify(ticketFeignClient).settleReserve(Map.of("auctionId", AUCTION_ID, "winnerId", WINNER_ID,
+                "ticketTypeId", TICKET_TYPE_ID, "quantity", 1));
+        verify(orderFeignClient).createAuctionOrder(Map.of("auctionId", AUCTION_ID, "winnerId", WINNER_ID,
+                "amount", AMOUNT));
+    }
+
+    @ParameterizedTest(name = "ticket-service answers {0}")
+    @ValueSource(ints = {400, 404, 409})
+    void noTicket_isARefusal(int status) {
+        when(ticketFeignClient.settleReserve(any())).thenThrow(answered(status));
+
+        assertThatThrownBy(this::settle).isInstanceOf(SettlementRefusedException.class);
+
+        verifyNoInteractions(orderFeignClient);
+    }
+
+    @ParameterizedTest(name = "ticket-service answers {0}")
+    @ValueSource(ints = {500, 503})
+    void ticketServiceInTrouble_isNotARefusal(int status) {
+        when(ticketFeignClient.settleReserve(any())).thenThrow(answered(status));
+
+        assertThatThrownBy(this::settle)
+                .isInstanceOf(FeignException.class).isNotInstanceOf(SettlementRefusedException.class);
+
+        verifyNoInteractions(orderFeignClient);
+    }
+
+    @Test
+    @DisplayName("an answer without a reservation is no reservation, and no refusal either")
+    void unreadableAnswer_isNotARefusal() {
+        when(ticketFeignClient.settleReserve(any())).thenReturn(ApiResponse.success(Map.of()));
+
+        assertThatThrownBy(this::settle)
+                .isInstanceOf(IllegalStateException.class).isNotInstanceOf(SettlementRefusedException.class);
+
+        verifyNoInteractions(orderFeignClient);
+    }
+
+    /** The winner's ticket is held by then. Giving up would leave it held for nobody. */
+    @ParameterizedTest(name = "order-service answers {0}")
+    @ValueSource(ints = {400, 409, 500, 503})
+    void aFailedOrder_isNeverARefusal(int status) {
+        ticketIsReserved();
+        when(orderFeignClient.createAuctionOrder(any())).thenThrow(answered(status));
+
+        assertThatThrownBy(this::settle)
+                .isInstanceOf(FeignException.class).isNotInstanceOf(SettlementRefusedException.class);
+    }
+
+    @Test
+    @DisplayName("an order-service answer that is not a success is a failure")
+    void orderAnswerWithAnErrorCode() {
+        ticketIsReserved();
+        when(orderFeignClient.createAuctionOrder(any())).thenReturn(ApiResponse.error(500, "order db down"));
+
+        assertThatThrownBy(this::settle).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    @DisplayName("a lot without a ticket type is refused without asking anybody")
+    void noTicketType() {
+        assertThatThrownBy(() -> settlementService.settle(AUCTION_ID, WINNER_ID, AMOUNT, null))
+                .isInstanceOf(SettlementRefusedException.class);
+
+        verifyNoInteractions(ticketFeignClient, orderFeignClient);
     }
 }

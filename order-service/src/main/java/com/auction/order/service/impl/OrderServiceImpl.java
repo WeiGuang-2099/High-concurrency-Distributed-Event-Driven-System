@@ -21,6 +21,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -94,42 +95,68 @@ public class OrderServiceImpl implements OrderService {
         return toResponse(order);
     }
 
+    /**
+     * Creates the winner's order, once per auction. auction-service repeats this request until
+     * it has an answer, so any call may be one that was served before, completely or in part.
+     */
     @Override
     @Transactional
     public OrderResponse createFromAuction(Long auctionId, Long winnerId, BigDecimal amount) {
-        // Idempotent: settlement is a saga that the auction scheduler may retry, so a second
-        // call for the same auction must return the existing order rather than duplicate it.
-        Order existing = orderMapper.selectOne(new LambdaQueryWrapper<Order>()
-                .eq(Order::getType, OrderType.AUCTION)
-                .eq(Order::getReferenceId, auctionId)
-                .last("LIMIT 1"));
-        if (existing != null) {
-            log.info("Auction order already exists, returning it: auctionId={}, orderId={}",
-                    auctionId, existing.getId());
-            return toResponse(existing);
-        }
-
         Order order = new Order();
         order.setUserId(winnerId);
         order.setType(OrderType.AUCTION);
         order.setReferenceId(auctionId);
         order.setAmount(amount);
         order.setStatus(OrderStatus.CREATED);
-        orderMapper.insert(order);
+        try {
+            // The unique key on auction_id decides, not a look beforehand: two requests at the
+            // same time would both find nothing and both create an order.
+            orderMapper.insertForAuction(order);
+        } catch (DuplicateKeyException servedBefore) {
+            return existingAuctionOrder(auctionId, winnerId, amount);
+        }
 
         final Long orderId = order.getId();
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override
             public void afterCommit() {
-                sendTimeoutMessage(orderId);
+                // The event before the timer. If the timer cannot be set, the caller gets an
+                // error and asks again, and then it is set. Nothing makes up for the event.
                 eventProducer.publishOrderCreated(orderId, winnerId, "AUCTION",
                         auctionId, amount);
+                sendTimeoutMessage(orderId);
                 log.info("Created AUCTION order: id={}, winnerId={}, auctionId={}",
                         orderId, winnerId, auctionId);
             }
         });
 
         return toResponse(order);
+    }
+
+    /** The order an earlier request created for this auction, with the timer it needs. */
+    private OrderResponse existingAuctionOrder(Long auctionId, Long winnerId, BigDecimal amount) {
+        Order existing = orderMapper.findByAuctionIdForShare(auctionId);
+        if (!existing.getUserId().equals(winnerId) || existing.getAmount().compareTo(amount) != 0) {
+            log.error("Auction {} already has an order, and it is not for winnerId={}, amount={}: {}",
+                    auctionId, winnerId, amount, existing);
+            throw new BusinessException(409, "This auction already has a different order");
+        }
+
+        final Long orderId = existing.getId();
+        if (existing.getStatus() == OrderStatus.CREATED || existing.getStatus() == OrderStatus.PAYING) {
+            // The earlier request can have failed after its commit and before it set the timer,
+            // and then the order would never expire. If it did set one, the second does nothing:
+            // expireOrder leaves an order alone that is no longer open.
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    sendTimeoutMessage(orderId);
+                }
+            });
+        }
+        log.info("Auction {} already has its order: id={}, status={}",
+                auctionId, orderId, existing.getStatus());
+        return toResponse(existing);
     }
 
     /**
