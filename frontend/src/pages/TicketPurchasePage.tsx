@@ -29,7 +29,8 @@ export default function TicketPurchasePage() {
   const {
     data: stocks,
     isLoading,
-    isError,
+    // There is nothing to show. Counts that only could not be read again stay on screen.
+    isLoadingError,
     refetch,
   } = useQuery({
     queryKey: ['tickets', eventId],
@@ -68,14 +69,11 @@ export default function TicketPurchasePage() {
     queryClient.invalidateQueries({ queryKey: ['tickets', eventId] });
   }, [eventId, queryClient]);
 
-  useStompSubscription<TicketStockMessage>(
-    eventId ? `/topic/ticket/${eventId}/reserved` : null,
-    refreshStock,
-  );
-  useStompSubscription<TicketStockMessage>(
-    eventId ? `/topic/ticket/${eventId}/released` : null,
-    refreshStock,
-  );
+  // The id comes from the address. The server refuses a topic that is a pattern, such as one
+  // with a "*", and ends the connection.
+  const topic = /^\d+$/.test(eventId ?? '') ? `/topic/ticket/${eventId}` : null;
+  useStompSubscription<TicketStockMessage>(topic && `${topic}/reserved`, refreshStock);
+  useStompSubscription<TicketStockMessage>(topic && `${topic}/released`, refreshStock);
 
   if (isLoading) {
     return (
@@ -87,7 +85,7 @@ export default function TicketPurchasePage() {
     );
   }
 
-  if (isError) {
+  if (isLoadingError) {
     return (
       <div className="page">
         <div className="notice notice--alert">

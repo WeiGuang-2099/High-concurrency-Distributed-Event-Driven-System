@@ -595,6 +595,20 @@ shape).
 mvn test
 ```
 
+### Frontend Tests
+
+23 tests, run by Vitest without a browser.
+
+| Test File | Tests | Coverage |
+|-----------|-------|----------|
+| `src/lib/websocket.test.ts` | 13 | The push connection against a fake server. After a loss, however long, every topic is subscribed again and what is on screen is read again; a sign-out or an expired token ends the attempts |
+| `src/pages/livePages.test.tsx` | 10 | The lot, ticket and order pages keep what they show when it cannot be read again, and say so when it could never be read; the ticket page asks for no topic the server would refuse |
+
+```bash
+cd frontend
+npm test
+```
+
 ### Integration Tests (Testcontainers)
 
 260 tests across 15 classes, run by `mvn verify` against real MySQL / Redis / Kafka / MongoDB /

@@ -62,7 +62,8 @@ export default function AuctionDetailPage() {
     data: auction,
     dataUpdatedAt: auctionAnsweredAt,
     isLoading: auctionLoading,
-    isError: auctionError,
+    // There is nothing to show. A lot that only could not be read again stays on screen.
+    isLoadingError: auctionError,
   } = useQuery({
     queryKey: ['auction', auctionId],
     queryFn: () => getAuction(auctionId),
