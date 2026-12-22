@@ -1,8 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactElement } from 'react';
 import { renderToString } from 'react-dom/server';
-import { Route, Routes } from 'react-router-dom';
-import { StaticRouter } from 'react-router-dom/server';
+import { Route, Routes, StaticRouter } from 'react-router-dom';
 import { expect, test, vi } from 'vitest';
 import AuctionDetailPage from '@/pages/AuctionDetailPage';
 import OrderPayPage from '@/pages/OrderPayPage';

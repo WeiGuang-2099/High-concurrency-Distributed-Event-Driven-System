@@ -49,7 +49,10 @@ function App() {
 
   return (
     <QueryClientProvider client={queryClient}>
-      <BrowserRouter basename={import.meta.env.BASE_URL}>
+      {/* Unless told not to, React Router 7 renders a navigation as a transition, and flushSync
+          does not wait for one. Signing out needs the next page on screen at once: see
+          handleSignOut in SiteHeader. */}
+      <BrowserRouter basename={import.meta.env.BASE_URL} useTransitions={false}>
         <Routes>
           {/* Bidder pages, under the navigation bar */}
           <Route element={<MainLayout />}>
