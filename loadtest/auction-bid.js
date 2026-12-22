@@ -88,6 +88,9 @@ export function setup() {
   const r = http.post(`${BASE}/api/admin/auctions`, JSON.stringify({
     eventName: `k6 bid rush ${stamp}`,
     description: 'load test auction',
+    // Required, and no such type exists: the lot ends two hours from now, and if the stack is
+    // up then, its settlement must not take a real ticket for a k6 user.
+    ticketTypeId: 999999999,
     startingPrice: START.toFixed(2),
     startTime: localDateTime(Date.now() + 2000),
     endTime: localDateTime(Date.now() + 2 * 3600 * 1000),

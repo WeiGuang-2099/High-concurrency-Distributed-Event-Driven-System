@@ -143,11 +143,11 @@ export default function (data) {
 export function teardown(data) {
   const id = data.auctionId;
 
-  // 1. The scheduler settles the lot on its own; wait for the row to say so.
+  // 1. The schedulers close and settle the lot on their own; wait for the row to say so.
   let auction = null;
   for (let i = 0; i < 120; i++) {
     auction = http.get(`${BASE}/api/auctions/${id}`).json('data');
-    if (auction.status !== 'ACTIVE') break;
+    if (!['ACTIVE', 'SETTLING'].includes(auction.status)) break;
     sleep(0.5);
   }
 

@@ -3,7 +3,9 @@
 Tool: [k6](https://k6.io) v2.0.0. Scenarios 1-3 benchmark the ticket reserve (flash-sale) path
 against `ticket-service` directly on `:8082`; Scenario 4 proves the gateway per-user rate
 limiter (through the gateway, by design); Scenarios 5, 6 and 8 drive the auction-bid path against
-`auction-service` directly on `:8081`, and 8 ends the auction while the bids are coming in. Service benchmarks inject the `X-User-*` headers the
+`auction-service` directly on `:8081`, and 8 ends the auction while the bids are coming in;
+Scenario 9 ends fifty auctions at once while the services behind them are in trouble (a Node
+script, not k6). Service benchmarks inject the `X-User-*` headers the
 gateway normally adds — hitting the service directly isolates it under test (no gateway, JWT,
 or other JVMs competing for CPU), the correct setup for a benchmark.
 
@@ -274,7 +276,8 @@ reserve checked MySQL alone, and 49 of them got in while the row still looked fr
 `UPDATE` had no condition, so it carried the row from there to 149. The 49 is timing, not a
 bound: had the settlements all arrived first, the same run would have ended at 200.
 
-After the fix both doors pass the same Lua script and the same guarded `UPDATE`. Afterwards the
+After the fix both doors pass the same Lua script and the same guarded `UPDATE`. (Since ADR-0010 the
+settlement asks MySQL alone and tells Redis afterwards. Scenario 9 repeats this run.) Afterwards the
 Redis counter was 0, the row had 0 available, and there were exactly 100 `PENDING` reservations.
 Scenario 1 was re-run on the new build as well: exactly 100 of 2,000, Redis and MySQL agreeing.
 
@@ -368,6 +371,96 @@ As in Scenario 7, every number here is far below Scenarios 5 and 6 (about 1,000 
 2,400 to 3,560). The service ran with a 768 MB heap cap and the machine had between 1.6 and
 3.5 GB of RAM free. Compare rows within a session, never across.
 
+## Scenario 9 — Fifty auctions end while the services behind them are in trouble
+
+Run 2026-12-22 (the reruns at the end with k6 v2.4.0), for the change that repeats a settlement
+until the winner's order exists ([ADR-0010](../docs/adr/0010-settlement-goes-forward.md)).
+
+Scenario 8 ends one auction with two healthy services behind it. This one asks what the winners get
+when they are not healthy. `settlement-outage.mjs` (plain Node, no k6) opens 50 auctions with one
+bid on each, lets them all end in the same second, and plays ticket-service and order-service
+itself, so that the trouble begins and ends on a clock. Like the real ones it makes one reservation
+and one order per auction, however often it is asked. Both builds in one session, alternating, one
+run each, each on a fresh start. Times are seconds after the end of the auctions.
+
+| trouble | | before (`fc3c320`) | after |
+|---|---|---|---|
+| none | last auction closed | 2.2 | 0.8 |
+| | winners with an order | 50 of 50, last at 2.2 | 50 of 50, last at 3.2 |
+| order-service answers 503 for the first 20 s | winners with an order | **0 of 50** | **50 of 50**, last at 37.0 |
+| | auctions that say `SETTLED` without an order | **50** | 0 |
+| | tickets given back | 50 | 0 |
+| both services take 1 s to answer | last auction closed | **101.5** | **0.7** |
+| | winners with an order | 50 of 50, last at 101.5 | 50 of 50, last at 104.5 |
+| order-service makes the order, and its answer is lost | tickets given back although the order exists | **50** | 0 |
+| | winners with an order | 50 of 50 | 50 of 50, last at 5.5 |
+
+**An outage of 20 seconds cost every winner their order, for good.** The old build set the auction
+to `SETTLED`, called, failed, gave the ticket back and logged an error. Nothing ever looked at it
+again. The new one made about five attempts for each auction (252 calls to each service) and was
+done 17 seconds after the outage. The last ones take that long because the wait between attempts
+has grown to 16 seconds by then.
+
+**A slow service kept auctions open.** Until it is closed an auction takes bids, and the old build
+closed one, settled it, and then closed the next. With one second per answer the last of the 50
+took bids for 101.5 seconds after its end. One second is a mild case: the old client would have
+waited a minute. The settlements themselves are not faster now, there is still one after the other.
+They have stopped being in the way.
+
+**A lost answer gave away tickets that had been sold.** The old build took a broken connection for
+"no order" and released the ticket. All 50 winners had an order they could pay, and all 50 tickets
+were back on sale.
+
+### The same on the real services
+
+A stub can be wrong about what it stands in for. So auction-service, ticket-service and
+order-service were run together, with one ticket per auction, and put in trouble one way at a time:
+
+| what was done | what became of the auction |
+|---|---|
+| order-service stopped before the end and started again 31 s later | `SETTLED` at the 7th attempt, 51 s after it was up again: one reservation, one order |
+| auction-service killed while order-service was working on its request | order-service made the order with nobody listening. auction-service came back, waited for the dead claim to run out, asked again and got that order: `SETTLED`, 18 s after the start, one reservation, one order |
+| a buyer held the last ticket, and let it go after the second refusal | `SETTLED` 2.1 s later |
+| Kafka stopped before auction-service was started | see below |
+
+The last one found something that no test had. Opening or closing an auction sends an event, and a
+producer that has not reached Kafka yet waits a minute for it before it gives up. Four auctions
+that open together and end together 8 seconds later:
+
+| seconds after its end that an auction was closed | before (`fc3c320`) | after |
+|---|---|---|
+| first | 80.8 | 2.9 |
+| second | 200.9 | 3.1 |
+| third | 321.2 | 13.0 |
+| fourth | still open after 380 | 22.3 |
+
+The wait is limited to 5 seconds now. The event is lost in both cases, because these events have no
+outbox.
+
+### Did anything get slower?
+
+Buying a ticket writes to the reservation table, which has a unique key more than before. Scenario
+7's parameters, alternating builds, each on a fresh start after a warm-up of 2,000:
+
+| build | runs | 8,000 reserves at 50 VUs, req/s | p95 |
+|---|---|---|---|
+| before (`fc3c320`) | 2 | 234.4 / 238.9 | 238 / 237 ms |
+| after | 2 | 233.3 / 244.4 | 240 / 221 ms |
+
+No difference that this machine can measure. (Both builds were about twice as fast as in Scenario 7,
+which is the machine on the day. Compare rows within a session, never across.)
+
+Since this change a settlement no longer asks Redis whether there is a ticket: MySQL decides, and
+Redis is told after the commit. So Scenario 7's mixed run was repeated: 100 tickets, 2,000
+attempts, half of them settlements. 51 buyers and 49 settlements got one, exactly 100, and both
+counters ended at 0. Scenario 1 gave exactly 100 as well.
+
+Scenario 8 was repeated too, with 40 bidders for 6 seconds: the auction went for 263.52, the
+highest amount any client had been answered 201 for, and all 2,934 accepted bids were in MySQL
+afterwards. A first run with the usual 100 bidders for 12 seconds does not count. The machine was
+fast enough that day to use up its 16,384 client ports within that time (see Scenario 5), after
+which neither k6 nor the service could open a connection.
+
 ## Reproduce
 
 First start infra (Docker) and launch ticket-service **with the required flags** from
@@ -405,6 +498,10 @@ k6 run --local-ips=127.0.0.2,127.0.0.3,127.0.0.4,127.0.0.5 -e ITERATIONS=20000 -
 #     "--spring.cloud.discovery.client.simple.instances.ticket-service[0].uri=http://127.0.0.1:18090" \
 #     "--spring.cloud.discovery.client.simple.instances.order-service[0].uri=http://127.0.0.1:18090"
 k6 run --local-ips=127.0.0.2,127.0.0.3,127.0.0.4,127.0.0.5 -e VUS=100 -e LIFE_SECONDS=12 loadtest/auction-close.js
+
+# fifty auctions ending while the services behind them are in trouble (Scenario 9) - auction-service
+# as for Scenario 8, but without settlement-stub.mjs: the script plays the two services itself.
+TROUBLE=down node loadtest/settlement-outage.mjs     # or TROUBLE=none, slow, lost
 ```
 
 > The Scenario 1-3 runs above were re-verified on 2026-06-26 (k6 v2.0.0) — zero oversell, zero
