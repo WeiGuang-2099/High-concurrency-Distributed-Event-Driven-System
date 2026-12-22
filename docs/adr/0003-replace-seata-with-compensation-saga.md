@@ -1,7 +1,9 @@
 # 3. Replace Seata AT with an application-level compensation saga
 
 Date: 2026-06-26 (recorded retrospectively 2026-07-15)
-Status: Accepted — supersedes the original Seata AT design
+Status: Accepted — supersedes the original Seata AT design. The compensation, and the retry it
+was meant to lead to, are replaced by [ADR-0010](0010-settlement-goes-forward.md): nothing retried,
+and releasing the ticket could take it from an order that exists.
 
 ## Context
 

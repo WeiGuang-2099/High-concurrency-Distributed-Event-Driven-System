@@ -32,7 +32,7 @@ A lot — bids are validated atomically by a Redis Lua script; the bid ladder, t
 | **Relational DB** | MySQL 8.0 + MyBatis-Plus 3.5.6 | Transactional data (users, auctions, tickets, orders) |
 | **In-Memory Store** | Redis 7 | Atomic stock deduction (Lua), atomic bid validation (Lua), token blacklist, hot-auction cache |
 | **Document DB** | MongoDB 7 | Append-only event log, CQRS read-side projections |
-| **Distributed Transactions** | Application-level compensation saga | Cross-service consistency for auction settlement (reserve stock + create order, with compensation if the order fails; a failed settlement is not retried yet) |
+| **Distributed Transactions** | Application-level saga with forward recovery | Cross-service consistency for auction settlement: reserve the ticket, then create the order, repeated until both exist ([ADR-0010](docs/adr/0010-settlement-goes-forward.md)) |
 | **Event Durability** | Transactional outbox — MySQL table (ticket) and Redis Stream (bid) | An accepted write and its event are recorded atomically, so a broker outage cannot lose the event ([ADR-0005](docs/adr/0005-redis-stream-outbox-for-bid-durability.md), [ADR-0007](docs/adr/0007-transactional-outbox-for-mysql-backed-paths.md)) |
 | **Observability** | Micrometer Tracing + Brave, Zipkin, ELK 8.12 | Distributed tracing (one trace id shared by Zipkin spans and Kibana logs), structured JSON log aggregation |
 | **Frontend** | React 18, TypeScript, React Query, Zustand; hand-written CSS for the bidder pages, Ant Design 5 for the admin pages | SPA with real-time WebSocket notifications |
@@ -136,11 +136,18 @@ Scheduler (every 1s):
   └─ Close auctions whose endTime has passed
         ├─ close_auction.lua: set the status to CLOSED and return the highest bid, in one step.
         │     Bids are accepted only while ACTIVE, so this is every accepted bid and no later one
-        ├─ A bidder in that snapshot → ACTIVE → SETTLED with that winner, then the settlement
-        │     saga: reserve stock, then create order; if the order fails, release the stock.
+        ├─ A bidder in that snapshot → ACTIVE → SETTLING, with that winner and that price.
         │     (A higher bid row in MySQL would override the snapshot; that only exists if
         │     Redis lost state)
         └─ No bidder → mark EXPIRED
+
+Settlement scheduler (every 1s, on a thread of its own, so that closing never waits for it):
+  └─ For every lot that is SETTLING and due: reserve the winner's ticket, then create the order
+        ├─ Asked again, both services return what they made the first time
+        ├─ Both done → SETTLED, publish AuctionSettledEvent
+        ├─ Anything failed → nothing is taken back; the attempt is repeated from the start
+        │     after 1, 2, 4 ... 60 seconds, by this instance or another one
+        └─ No ticket to be had for 35 minutes → SETTLEMENT_FAILED, with nothing held
 ```
 
 ## Project Structure
@@ -172,7 +179,7 @@ Ticket oversell prevention uses a two-layer approach:
 - **Redis Lua script** (`reserve_ticket.lua`) performs an atomic check-and-decrement. If `stock < quantity`, it returns immediately without modifying state. This handles thousands of concurrent requests with zero oversell.
 - **MySQL transaction** then creates the reservation record and increments `reserved_quantity` with an `UPDATE` that only matches while the row still has the units (`... WHERE total - reserved - sold >= ?`). Redis decides who gets in; MySQL has the last word. If Redis ever admits a request the row cannot cover, the request is refused, and a `CHECK` constraint on the table backs the same rule against any statement that does not go through the service.
 - If the MySQL transaction fails and rolls back, a `TransactionSynchronization.afterCompletion` hook compensates Redis by incrementing the stock back. The compensation runs **after** the MySQL commit/rollback decision, so a reserve that fails in MySQL gives its Redis stock back rather than leaking it.
-- **Every path that takes stock goes through both steps**, the auction settlement's reserve included. A ticket type can be an auction lot and on general sale at once, and a path that took its ticket from MySQL alone would leave Redis offering it to buyers.
+- **Every path that takes stock answers to that `UPDATE` and is counted in Redis**, because a ticket type can be an auction lot and on general sale at once. The auction settlement does the two in the other order: MySQL decides, and Redis is told after the commit. A buyer who is turned away because the count in Redis is too low can live with that. A winner would lose the lot over it ([ADR-0010](docs/adr/0010-settlement-goes-forward.md)).
 
 ### 2. Atomic Bid Validation with Redis Lua
 
@@ -213,23 +220,22 @@ moves to "Holds" only when a test that fails without the fix is in the repositor
 | On the push channel a client can only listen, and only after signing in: whatever it tries to publish is refused and reaches nobody. The ticket topics do not say who reserved, or which reservation it was | Holds. The token is checked when a session opens and not again, and knowing the random id of an open session is enough to take it over (see below) | `StompPushAuthIT` (hand-written STOMP frames and real Kafka events, against the whole service) |
 | A user can go the whole way through the gateway: register, buy a ticket at its listed price and pay, bid, win, pay, and be notified at each step | Holds, with one step missing: the auction winner's ticket is never issued (see below) | `scripts/golden-path.mjs`, run by hand against a running stack, not in CI. It reports the missing step as a known gap |
 | The highest accepted bid wins the auction, however far the MySQL bid table is behind at the close | Holds, bounded by the same Redis durability as an accepted bid ([ADR-0009](docs/adr/0009-winner-from-the-closing-snapshot.md)) | `AuctionCloseIT` (the scheduler on its real schedule, with the bid consumer stopped), `AuctionLifecycleSchedulerTest`, `AuctionCloserTest`, `AuctionStateWarmerTest`, `PlaceBidRequestValidationTest`, k6 `auction-close.js` |
-| A failed settlement is retried until it succeeds | **Does not hold yet** | `SettlementSagaIT` covers the compensation call only |
+| A lot that closed with a winner ends with exactly one order for them and one ticket held, whatever failed on the way. If there is no ticket to be had it ends as `SETTLEMENT_FAILED`, with nothing held | Holds ([ADR-0010](docs/adr/0010-settlement-goes-forward.md)). What becomes of the ticket after that does not (see the gap on issuing it) | `SettlementRecoveryIT` (the schedulers on their real schedule, with the services behind them down, failing after the fact, hanging or refusing), `SettleReservationIT` and `AuctionOrderIT` (repeated and simultaneous requests), `SettlementSchedulerTest`, `SettlementServiceTest`, `loadtest/settlement-outage.mjs` |
 | A payment takes effect exactly once | **Does not hold yet** | unit tests only |
 
 Known gaps, found in a full review of this codebase and not fixed yet:
 
-- **Settlement recovery.** When settlement fails, nothing retries it. The lot stays `SETTLED`
-  with its winner on record and closed to bids, and no order exists.
+- **A settlement that is given up tells nobody but the log.** The page of a lot that ends as
+  `SETTLEMENT_FAILED` says that the sale is on hold, but there is no event and no notification, so
+  the winner learns it by looking, and the event store goes on showing the lot as `ACTIVE`.
+- **A lot can name a ticket type that does not exist.** Creating an auction does not ask
+  ticket-service. Such a lot is won like any other and ends as `SETTLEMENT_FAILED` 35 minutes
+  after its close.
 - **A bid can be accepted without its bidder being told.** The Redis client gives up after
   200 ms. If that happens while the bid script is running, the request is answered 500 and
   Redis may have applied the bid all the same: it counts, and can win. The load test session
   for ADR-0009 met this 15 times in about 168,000 requests, all in its first leg. Nothing tells
   the bidder afterwards.
-- **A lot can be created with no ticket type, and then cannot settle.** `POST /api/admin/auctions`
-  accepts a request without `ticketTypeId` (the load test creates its lots that way). When such
-  a lot closes with a bid, settlement has no ticket to reserve and fails, which runs into the
-  gap above: the lot is left `SETTLED` with a winner, no order is created and no event is
-  published, so nobody is told. The admin form requires the field; the API does not.
 - **Payment.** The result of the `PAYING → PAID` compare-and-set is not enforced.
 - **The pessimistic-lock benchmark endpoint does not tell Redis.** `reserve-pessimistic` exists
   only for the head-to-head load test and takes stock from MySQL alone. After it has run on a
@@ -237,14 +243,18 @@ Known gaps, found in a full review of this codebase and not fixed yet:
   guarded `UPDATE` refuses. Nothing is oversold, but each such request costs a MySQL round trip
   until the service restarts and rebuilds the counters. The gateway does not route the endpoint.
 - **Redis and MySQL are reconciled only at startup.** If the two counters drift while the service
-  runs, a refused request is logged at `ERROR` and nothing corrects Redis until the next restart.
+  runs, nothing corrects Redis until the next restart. A buyer whom Redis lets in and MySQL
+  refuses leaves a `WARN` in the log, which also happens once in a while when an auction settles
+  at that moment.
   Drift in that direction (Redis too high) cannot oversell. Drift the other way (Redis too low)
-  leaves tickets unsold, and nothing reports it.
+  leaves tickets unsold, and nothing reports it. An auction winner gets theirs all the same,
+  because the settlement asks MySQL.
 - **An auction win is never turned into an issued ticket.** Settlement reserves the lot's ticket
   and creates the winner's order, but that order does not carry the reservation, so paying it
-  confirms nothing: the lot stays `reserved` and never becomes `sold`. Buying a ticket directly
-  does not have this problem. `scripts/golden-path.mjs` checks for it on every run and will fail
-  the day it starts working, as a reminder to move this line.
+  confirms nothing: the lot stays `reserved` and never becomes `sold`. Nor does anything release
+  that reservation if the winner does not pay. Buying a ticket directly does not have this
+  problem. `scripts/golden-path.mjs` checks for it on every run and will fail the day it starts
+  working, as a reminder to move this line.
 - **The order amount is supplied by the client.** A ticket type now has a stored price, and the
   purchase page sends price times quantity. But `POST /api/orders` still takes the amount from
   the request and does not compare it with the reservation it names. The gateway no longer
@@ -281,7 +291,10 @@ Known gaps, found in a full review of this codebase and not fixed yet:
 - **The event-store API has no authorisation of its own**, so the gateway does not route it. It
   is reachable on the service port only.
 - **Order and auction lifecycle events** are still published after their MySQL write, without
-  an outbox.
+  an outbox. An event is lost if the service dies in between, or if Kafka is away for longer than
+  the sender waits. That is two minutes if the service has been sending until then, and five
+  seconds in auction-service if it has not, because the job that closes lots must not stand
+  still. A winner can then have an order, see it on the page, and get no notification.
 - **Notifications are not idempotent.** A redelivered event stores a second notification row.
 - **The JWT signing keystore** under `user-service/src/main/resources/keys/` is a development
   key committed for local runs. A deployment must supply its own.
@@ -298,11 +311,14 @@ The two hot write paths — ticket reserve (flash sale) and auction bid — are 
 | **Optimistic vs pessimistic** | 50 VUs · 8,000 reserves · Redis-Lua vs `SELECT … FOR UPDATE` | **Redis-Lua ~282 req/s vs pessimistic ~185 req/s (~1.5x)** · both 0 oversold |
 | **Auction bid throughput** | 200 VUs · 20,000 bids on **one** auction (pure-Redis Lua CAS, async outbox→Kafka→MySQL persistence) | **~2,400–3,560 bids/s** depending on machine state, p95 71 ms, 0 errors · **0 lost bids** · Redis == MySQL snapshot == max bid row |
 | **Closing mid-rush** | 100 VUs bid on one auction until refused; the auction ends on its own clock about 12 s in | **The winner's bid was the highest amount any client was answered 201 for, in both runs** (210.65 of 1,722 accepted; 258.87 of 2,383) · the same run on the build before the fix gave the lot to a lower bid both times (125.14 with 146.84 accepted; 130.86 with 176.79 accepted) |
+| **Settling through an outage** | 50 auctions end in the same second and order-service answers 503 for the next 20 s | **50 of 50 winners have their order 17 s after the outage, and no ticket was given back** · the same run on the build before the fix left all 50 without an order and marked as settled |
+| **Settling with slow services** | The same 50, with ticket-service and order-service taking 1 s to answer | **Every auction closed within 0.7 s of its end** · before, the last one took bids for another 101.5 s |
 | **Gateway rate limiting** | Through the gateway: 1 user at 30 req/s vs 5 users at 2 req/s each (per-user Redis token bucket: 5/s + burst 10) | **Abuser: 106 of 601 passed (theory 110), 495 got 429; compliant users: zero 429s** |
 
 - **Oversell is verified by a post-run invariant** (`reserved + sold ≤ total`), not assumed — and on every recorded run the Redis decrement count matched MySQL's `reserved_quantity`, so the two stores stayed in step under saturation.
 - **The oversell proof used to drive one door.** Stock is also taken when an auction settles, and a ticket type can be a lot and on sale at once. Driving both at the same time oversold the previous build by 49 on 100 with no error anywhere; the fix (one arbiter for every path, a guarded `UPDATE`, `CHECK` constraints) cost nothing this machine could measure in a same-session A/B. See Scenario 7 in the report.
 - **The bid test never let its auction end.** `auction-bid.js` proves that accepted bids are not lost, on an auction that stays open for two hours. Who wins is decided at the close, where the consumer that fills MySQL is seconds behind under this load, and the old close asked MySQL. `auction-close.js` ends the auction mid-rush and compares the winner with what the clients were told ([ADR-0009](docs/adr/0009-winner-from-the-closing-snapshot.md)).
+- **Every auction in these tests used to end with healthy services behind it.** `settlement-outage.mjs` ends fifty at once while they are down, slow, or lose an answer, and compares what the winners are left with ([ADR-0010](docs/adr/0010-settlement-goes-forward.md), Scenario 9 in the report). Running the real services with Kafka stopped then showed that a lot could stay open for a minute after its end for that reason too.
 - **The optimistic/pessimistic comparison quantifies a design tradeoff:** moving the contention check into a Redis Lua script shortens how long each request holds the MySQL row lock, yielding ~1.5x throughput over `SELECT … FOR UPDATE` at equal correctness.
 - **The bid path shows the other end of the spectrum (~10x the reserve success path):** a reserve success writes MySQL synchronously on the request thread (~261 req/s); a bid touches only Redis (Lua compare-and-set on the highest-bid hash) and defers durability to an outbox → relay → Kafka → consumer → MySQL. The post-run invariant proves the deferral is safe: every accepted bid reached MySQL and all three views of the highest price converged.
 - **The bid throughput is a range, not a number, and the range is the honest part.** Adding the outbox looked like a 30% regression against the previously recorded ~3,560 bids/s — until the old code was re-measured *in the same session* and scored 2,512–3,004 on the same loaded laptop. The outbox's cost is below this machine's run-to-run noise; the ~3,560 reflects a cleaner machine, not a faster design. Only ~4% of requests (the accepted ones) reach the outbox write at all. Numbers here are only comparable within a session — see [Scenario 6](loadtest/REPORT.md).
@@ -438,6 +454,70 @@ ALTER TABLE ticket_db.ticket_stock
 
 MySQL refuses the statement if a row already breaks one of them, which is worth knowing about.
 
+Settlements that can be repeated ([ADR-0010](docs/adr/0010-settlement-goes-forward.md)) need new
+columns in three databases. The services do not work without them:
+
+```sql
+ALTER TABLE auction_db.auction
+  MODIFY COLUMN status ENUM('PENDING', 'ACTIVE', 'SETTLED', 'EXPIRED', 'SETTLING', 'SETTLEMENT_FAILED')
+    NOT NULL DEFAULT 'PENDING',
+  ADD COLUMN settle_attempts INT NOT NULL DEFAULT 0 AFTER winner_id,
+  ADD COLUMN settle_next_at DATETIME(3) DEFAULT NULL AFTER settle_attempts,
+  ADD COLUMN settle_refused_since DATETIME(3) DEFAULT NULL AFTER settle_next_at,
+  ADD INDEX idx_auction_status_settle_next_at (status, settle_next_at);
+
+ALTER TABLE ticket_db.reservation
+  ADD COLUMN auction_id BIGINT DEFAULT NULL AFTER user_id,
+  ADD UNIQUE KEY uk_reservation_auction_id (auction_id);
+
+ALTER TABLE order_db.orders
+  ADD COLUMN auction_id BIGINT GENERATED ALWAYS AS (IF(type = 'AUCTION', reference_id, NULL)) VIRTUAL
+    AFTER reference_id,
+  ADD UNIQUE KEY uk_orders_auction_id (auction_id);
+```
+
+The last one fails if an auction already has two orders, which the old code could produce. This
+lists them; settle on one of the two before trying again, because order-service refuses to make
+auction orders without the key:
+
+```sql
+SELECT reference_id AS auction_id, GROUP_CONCAT(id, ' ', status) AS orders
+FROM order_db.orders WHERE type = 'AUCTION' GROUP BY reference_id HAVING COUNT(*) > 1;
+```
+
+The three services have to change together: stop auction-service first and start it last. With an
+older ticket-service behind it, it would take another ticket at every repeat.
+
+### Failed Settlements
+
+A lot that closed with a winner is `SETTLING` until the winner's order exists. After a failure the
+attempt is repeated by itself, for as long as it takes. This shows what is waiting, and since when
+ticket-service has been refusing a ticket:
+
+```sql
+SELECT id, winner_id, settle_attempts, settle_next_at, settle_refused_since
+FROM auction_db.auction WHERE status = 'SETTLING';
+```
+
+It is given up in one case, for want of a ticket. A buyer can hold a ticket for 30 minutes without
+paying, so "out of stock" is taken for final after 35 minutes of it. A lot that names no ticket
+type is given up at once. The lot is then `SETTLEMENT_FAILED` and the service logs that at `ERROR`.
+No ticket is held for it and no order exists, so nothing has to be cleaned up. To settle it after
+all, create a ticket type that has a ticket and put the lot back with it:
+
+```sql
+UPDATE auction_db.auction
+SET status = 'SETTLING', ticket_type_id = ?
+WHERE id = ? AND status = 'SETTLEMENT_FAILED';
+```
+
+Lots that a version before this one left `SETTLED` without an order are not picked up by
+themselves. The same statement puts one back if it asks for `status = 'SETTLED'`.
+
+If the log says at `ERROR`, minute after minute, that an attempt failed because of a conflict
+(409), the auction has an order for another winner or another price. That is never resolved by
+repeating it, and nothing in the service produces it: somebody has to look at the two rows.
+
 ### Access Points
 
 | Service | URL |
@@ -563,7 +643,7 @@ else, so it is not pushed at all: it is stored as a notification for that buyer,
 
 ### Unit Tests
 
-245 unit tests across 6 services, all passing. The count is what JUnit reports, so each case
+267 unit tests across 6 services, all passing. The count is what JUnit reports, so each case
 of a parameterised test counts once; most of the gateway's are of that kind (one case per path
 shape).
 
@@ -575,12 +655,14 @@ shape).
 | auction-service | `AuctionServiceImplTest` | 9 | Auction creation, validation, listing, detail retrieval; the created event carries the real start and end instants |
 | auction-service | `AuctionResponseTest` | 2 | Time left is measured in the zone the service reads its dates in (run in a non-UTC zone) |
 | auction-service | `BidHistoryServiceImplTest` | 9 | Username masking (6 length cases), bid history query, bid time returned as an instant |
-| auction-service | `SettlementServiceTest` | 5 | Saga success, compensation on order failure, no compensation on reserve failure, original error preserved |
+| auction-service | `SettlementServiceTest` | 13 | The two calls and what they carry; which answers mean "there is no ticket" and which mean "nobody knows"; a failed order call is never a reason to give up; a lot without a ticket type asks nobody |
+| auction-service | `SettlementSchedulerTest` | 13 | What becomes of an attempt: a lost claim is left alone, a lot is announced once, the wait doubles up to a minute, a refusal is final only after every unpaid hold has lapsed, one lot that goes wrong does not stop the next |
 | auction-service | `AuctionStateWarmerTest` | 5 | Rebuilding Redis bidding state from MySQL on startup, highest bid before status |
-| auction-service | `AuctionLifecycleSchedulerTest` | 11 | Opening writes the floor before the status. At the close the snapshot names the winner; a lower bid row does not lower it and a higher one raises it; missing Redis state falls back to the bid table and is not read as "no bids"; one auction that cannot be closed does not stop the others; a failed settlement does not reopen bidding |
+| auction-service | `AuctionLifecycleSchedulerTest` | 10 | Opening writes the floor before the status. At the close the snapshot names the winner; a lower bid row does not lower it and a higher one raises it; missing Redis state falls back to the bid table and is not read as "no bids"; one auction that cannot be closed does not stop the others; a lot is not closed while it is being opened |
 | auction-service | `AuctionCloserTest` | 6 | Reading the close script's answer: a winner, nobody bid, no state at all, and an unreadable snapshot is an error instead of an empty auction |
 | auction-service | `PlaceBidRequestValidationTest` | 4 | A bid amount is positive and fits `DECIMAL(10, 2)`: no ninth integer digit, no third decimal |
-| ticket-service | `TicketStockServiceImplTest` | 28 | Reserve (success/out-of-stock/not-found/not-ready, and refused by the MySQL guard after Redis let it in), confirm (and a stock row that is not holding the units), cancel, settlement reserve and release through Redis, stock calculation, price stored and returned |
+| auction-service | `CreateAuctionRequestValidationTest` | 1 | A lot has to name its ticket type |
+| ticket-service | `TicketStockServiceImplTest` | 29 | Reserve (success/out-of-stock/not-found/not-ready, and refused by the MySQL guard after Redis let it in), confirm (and a stock row that is not holding the units), cancel, a settlement reserve asks MySQL and tells Redis after the commit, a repeated one touches no stock, stock calculation, price stored and returned |
 | ticket-service | `CreateTicketRequestValidationTest` | 4 | A ticket type needs a price that is positive and fits the column |
 | order-service | `OrderServiceImplTest` | 30 | Create, pay (success/failure/idempotent/CAS), cancel, expire, state machine transitions |
 | event-store-service | `EventStoreConsumerTest` | 3 | Append failure propagates (retry/DLT), never ack-and-drop |
@@ -597,11 +679,12 @@ mvn test
 
 ### Frontend Tests
 
-23 tests, run by Vitest without a browser.
+29 tests, run by Vitest without a browser.
 
 | Test File | Tests | Coverage |
 |-----------|-------|----------|
 | `src/lib/websocket.test.ts` | 13 | The push connection against a fake server. After a loss, however long, every topic is subscribed again and what is on screen is read again; a sign-out or an expired token ends the attempts |
+| `src/components/auction/afterTheHammer.test.tsx` | 6 | What the lot page says after the close: a winner is sent to their order only once there is one, and told to wait or that there is nothing to pay until then; nobody else is told of a sale that is not complete |
 | `src/pages/livePages.test.tsx` | 10 | The lot, ticket and order pages keep what they show when it cannot be read again, and say so when it could never be read; the ticket page asks for no topic the server would refuse |
 
 ```bash
@@ -611,7 +694,7 @@ npm test
 
 ### Integration Tests (Testcontainers)
 
-260 tests across 15 classes, run by `mvn verify` against real MySQL / Redis / Kafka / MongoDB /
+285 tests across 16 classes, run by `mvn verify` against real MySQL / Redis / Kafka / MongoDB /
 RabbitMQ containers; 163 of them are the cases of `GatewayAllowListIT`, one per path or
 endpoint. These exist because the failures worth catching here are the ones a mock cannot have:
 at-least-once redelivery, a dead consumer, a broker that is down.
@@ -643,13 +726,14 @@ id. No test noticed. A review did, and the case is a test now.
 |---------|------|-------------------|
 | ticket-service | `ConcurrentReserveIT` | 200 threads vs 100 stock: zero oversell, Redis == MySQL |
 | ticket-service | `StockArbiterIT` | A settlement and a buyer cannot both have the last ticket; the MySQL guard refuses when Redis over-reports; the table refuses an oversold row; a confirm fails whole if the row is not holding the units; both paths at once on one ticket type sell exactly the stock |
-| ticket-service | `SettleReservationIT` | The settlement reserve and its release move Redis and MySQL together, and a repeated release gives the stock back once |
+| ticket-service | `SettleReservationIT` | The settlement reserve and its release move Redis and MySQL together, and a repeated release gives the stock back once. An auction gets one ticket however often and however simultaneously it asks, also when that was the last one; it gets it although Redis has lost count of the ticket or does not answer; a refused auction can ask again; a reservation that was released or belongs to another winner is not handed out |
 | ticket-service | `StockReleaseTimeoutIT` | The 30-min timeout over a real delayed exchange; poison and failing messages dead-letter instead of looping forever |
 | ticket-service | `OutboxIT` | Event row commits with the reserve, rolls back with it, and survives an unreachable broker |
 | ticket-service | `OutboxRelayScheduleIT` | The relay runs on its real schedule: a reservation's event reaches Kafka with nobody calling the relay |
 | auction-service | `AuctionCloseIT` | The whole service with the scheduler on its real schedule: bids MySQL has not seen yet decide the winner; a later, higher bid beats the last persisted one; bidders racing the close, the last 201 wins; an interrupted close is finished with the same winner; nobody bid expires; lost Redis state falls back to the bid table, and a bid on record beats a Redis that was rebuilt too low; a bid the columns cannot hold is refused and the lot still closes; a failed settlement does not reopen bidding |
-| auction-service | `SettlementSagaIT` | Compensation flow over real HTTP (WireMock + Feign) |
+| auction-service | `SettlementRecoveryIT` | The whole service with its schedulers, and lots that end while something is wrong: order-service down, answering 500 or dropping the connection; ticket-service down, hanging or out of tickets; a service that died half way. The ticket is kept, the order is made once the trouble is over, nobody is told before that, other lots close on time, also while Kafka is away, and the price does not change. No ticket for good ends as `SETTLEMENT_FAILED`, and the statement above puts the lot back |
 | auction-service | `BidOutboxIT` | Accept and record are atomic; a bid orphaned by a crashed relay is reclaimed and published |
+| order-service | `AuctionOrderIT` | An auction gets one order however often and however simultaneously it is asked for; a retry sets the timeout an earlier request failed to set; an order for another winner or price is not passed off; ticket orders with the same reference number are not in the way; on a table that was never given the unique key no order is made |
 | event-store-service | `EventStorePipelineIT` | Kafka → Mongo end to end, and a poisoned event reaches the DLT |
 | event-store-service | `ProjectionIdempotencyIT` | Redelivery leaves one row, does not inflate `bidCount`, does not regress a SETTLED auction |
 | gateway-service | `GatewayRateLimitIT` | Per-user token bucket with real Redis and real JWTs; the two paths that used to go around it (`/{service-id}/**`, an empty path segment) reach nothing; a listed route whose service is down is 503 |
@@ -689,12 +773,12 @@ k6 run --local-ips=127.0.0.2,127.0.0.3,127.0.0.4,127.0.0.5 -e ITERATIONS=20000 -
 | P1 | User service (registration, JWT auth) | Done |
 | P2 | Auction service (CRUD, atomic bidding, lifecycle scheduler) | Done |
 | P3 | Ticket service (Lua stock deduction, reserve/confirm/cancel) | Done |
-| P4 | Order service (state machine, payment, settlement compensation saga) | Done |
+| P4 | Order service (state machine, payment, settlement saga) | Done |
 | P5 | Event log (MongoDB append-only, CQRS projections, replay) | Done |
 | P6 | Frontend (React SPA, WebSocket notifications) | Done |
 | P7 | Observability (distributed tracing, structured logging, rate limiting) | Micrometer+Brave+Zipkin tracing, structured JSON logging to ELK, and gateway per-user rate limiting (Spring Cloud Gateway RequestRateLimiter + Redis token bucket) done; Kibana dashboards pending |
-| P8 | Testing (unit, integration, K6 load tests) | Done — 245 unit tests + 260 Testcontainers integration tests (`mvn verify`) + an end-to-end smoke script (`scripts/golden-path.mjs`) + k6 load tests (zero oversell, optimistic-vs-pessimistic, gateway rate limiting, auction-bid throughput with no-lost-bids invariant) |
-| P9 | README, architecture decision records, demo guide | This README + [9 ADRs](docs/adr/); rendered diagrams and demo guide pending |
+| P8 | Testing (unit, integration, K6 load tests) | Done — 267 unit tests + 285 Testcontainers integration tests (`mvn verify`) + an end-to-end smoke script (`scripts/golden-path.mjs`) + k6 load tests (zero oversell, optimistic-vs-pessimistic, gateway rate limiting, auction-bid throughput with no-lost-bids invariant) |
+| P9 | README, architecture decision records, demo guide | This README + [10 ADRs](docs/adr/); rendered diagrams and demo guide pending |
 | P10 | Event durability (transactional outbox) | Bid path done (Redis Stream, [ADR-0005](docs/adr/0005-redis-stream-outbox-for-bid-durability.md)); ticket path done (MySQL table, [ADR-0007](docs/adr/0007-transactional-outbox-for-mysql-backed-paths.md)); **order and auction lifecycle events still publish after their MySQL write and keep the dual-write gap** |
 | P11 | Cloud deployment (AWS, Terraform) | Not started |
 

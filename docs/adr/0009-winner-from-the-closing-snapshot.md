@@ -119,8 +119,9 @@ the winner from Redis is what made them matter.
   observe: a bid that was answered 201 counts, and after the first refusal none does.
 - **What this does not do.**
   - It does not retry a failed settlement. The lot stays `SETTLED` with its winner, closed to
-    bids, with no order. That is the next change, and this one removes the state it would have
-    had to untangle first (Redis open, MySQL decided).
+    bids, with no order. That is the next change ([ADR-0010](0010-settlement-goes-forward.md)),
+    and this one removes the state it would have had to untangle first (Redis open, MySQL
+    decided).
   - It is only as durable as Redis. With AOF `everysec`, a hard crash can lose about the last
     second of accepted bids from the hash and the stream alike, and the winner is then the
     highest bid that survived. This is the bound ADR-0005 already states for an accepted bid.
