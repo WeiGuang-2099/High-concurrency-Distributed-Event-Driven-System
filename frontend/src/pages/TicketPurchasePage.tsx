@@ -7,7 +7,7 @@ import TicketRow from '@/components/ticket/TicketRow';
 import { useStompSubscription } from '@/hooks/useStompSubscription';
 import { ticketTotal } from '@/lib/money';
 import { toast } from '@/lib/toast';
-import type { StockReservedEvent, StockReleasedEvent, TicketStock } from '@/types';
+import type { TicketStock, TicketStockMessage } from '@/types';
 
 /**
  * Tickets on general sale for one event, with stock counts that follow the socket.
@@ -68,11 +68,11 @@ export default function TicketPurchasePage() {
     queryClient.invalidateQueries({ queryKey: ['tickets', eventId] });
   }, [eventId, queryClient]);
 
-  useStompSubscription<StockReservedEvent>(
+  useStompSubscription<TicketStockMessage>(
     eventId ? `/topic/ticket/${eventId}/reserved` : null,
     refreshStock,
   );
-  useStompSubscription<StockReleasedEvent>(
+  useStompSubscription<TicketStockMessage>(
     eventId ? `/topic/ticket/${eventId}/released` : null,
     refreshStock,
   );

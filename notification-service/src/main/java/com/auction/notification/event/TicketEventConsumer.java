@@ -6,6 +6,7 @@ import com.auction.common.event.ticket.StockConfirmedEvent;
 import com.auction.common.event.ticket.StockReleasedEvent;
 import com.auction.common.event.ticket.StockReservedEvent;
 import com.auction.common.event.ticket.TicketCreatedEvent;
+import com.auction.notification.controller.dto.TicketStockMessage;
 import com.auction.notification.domain.entity.Notification;
 import com.auction.notification.service.NotificationPersistenceService;
 import com.auction.notification.service.NotificationPushService;
@@ -62,7 +63,12 @@ public class TicketEventConsumer {
     }
 
     private void handleStockReserved(StockReservedEvent event) {
-        pushService.pushToTicket(event.getTicketEventId(), "reserved", event);
+        TicketStockMessage message = TicketStockMessage.builder()
+                .ticketEventId(event.getTicketEventId())
+                .ticketType(event.getTicketType())
+                .quantity(event.getQuantity())
+                .build();
+        pushService.pushToTicket(event.getTicketEventId(), "reserved", message);
         persistenceService.save(Notification.builder()
                 .userId(event.getUserId())
                 .type("STOCK_RESERVED")
@@ -75,19 +81,25 @@ public class TicketEventConsumer {
     }
 
     private void handleStockConfirmed(StockConfirmedEvent event) {
-        pushService.pushToTicket(null, "confirmed", event);
+        // Not pushed: the event is a buyer and a reservation and nothing else, and every ticket
+        // topic is shared. The buyer is told by the notification stored for them.
         persistenceService.save(Notification.builder()
                 .userId(event.getUserId())
                 .type("STOCK_CONFIRMED")
                 .title("Reservation Confirmed")
                 .content("Your ticket reservation has been confirmed. Reservation ID: " + event.getReservationId())
                 .build());
-        log.info("Pushed StockConfirmed notification: reservationId={} userId={}",
+        log.info("Stored StockConfirmed notification: reservationId={} userId={}",
                 event.getReservationId(), event.getUserId());
     }
 
     private void handleStockReleased(StockReleasedEvent event) {
-        pushService.pushToTicket(event.getTicketEventId(), "released", event);
+        TicketStockMessage message = TicketStockMessage.builder()
+                .ticketEventId(event.getTicketEventId())
+                .ticketType(event.getTicketType())
+                .quantity(event.getQuantity())
+                .build();
+        pushService.pushToTicket(event.getTicketEventId(), "released", message);
         log.info("Pushed StockReleased notification: eventId={} reservationId={}",
                 event.getTicketEventId(), event.getReservationId());
     }

@@ -607,11 +607,9 @@ export function reserve(user: DemoUser, request: ReserveRequest): ReserveRespons
   };
   reservations.push(reservation);
   demoPush.publish(`/topic/ticket/${stock.eventId}/reserved`, {
-    reservationId: reservation.id,
     ticketEventId: stock.eventId,
     ticketType: stock.ticketType,
     quantity: request.quantity,
-    userId: user.id,
   });
   notify(
     user.id,
@@ -648,11 +646,9 @@ function scriptedSale(now: number): void {
   stock.availableQuantity -= quantity;
   stock.soldQuantity += quantity;
   demoPush.publish(`/topic/ticket/${stock.eventId}/reserved`, {
-    reservationId: 0,
     ticketEventId: stock.eventId,
     ticketType: stock.ticketType,
     quantity,
-    userId: 0,
   });
 }
 
@@ -727,7 +723,6 @@ export function payOrder(user: DemoUser, id: number): PayResponse {
       reservation.held = false;
       reservation.stock.reservedQuantity -= reservation.quantity;
       reservation.stock.soldQuantity += reservation.quantity;
-      demoPush.publish('/topic/ticket/confirmed', { reservationId: reservation.id, userId: user.id });
     }
     notify(
       user.id,
@@ -749,7 +744,6 @@ export function cancelOrder(user: DemoUser, id: number): void {
     reservation.stock.reservedQuantity -= reservation.quantity;
     reservation.stock.availableQuantity += reservation.quantity;
     demoPush.publish(`/topic/ticket/${reservation.stock.eventId}/released`, {
-      reservationId: reservation.id,
       ticketEventId: reservation.stock.eventId,
       ticketType: reservation.stock.ticketType,
       quantity: reservation.quantity,
