@@ -1,5 +1,5 @@
 import { renderToString } from 'react-dom/server';
-import { StaticRouter } from 'react-router-dom/server';
+import { StaticRouter } from 'react-router-dom';
 import { expect, test } from 'vitest';
 import PaddlePanel from '@/components/auction/PaddlePanel';
 import StageBar from '@/components/auction/StageBar';
