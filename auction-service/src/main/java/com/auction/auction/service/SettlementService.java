@@ -3,6 +3,7 @@ package com.auction.auction.service;
 import com.auction.auction.client.OrderFeignClient;
 import com.auction.auction.client.TicketFeignClient;
 import com.auction.common.dto.ApiResponse;
+import feign.FeignException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -12,17 +13,14 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * Orchestrates auction settlement as a compensation-based saga rather than a 2PC
- * distributed transaction. Settlement is a low-frequency path (the scheduler settles
- * each ended auction once), so the throughput cost and TC single-point dependency of
- * Seata AT are not justified here.
+ * The two calls between a closed lot and its order: reserve the winner's ticket, then create
+ * the winner's order. A saga instead of a distributed transaction (docs/adr/0003), and one that
+ * only goes forward (docs/adr/0010).
  *
- * <p>The saga has two forward steps: reserve the winner's stock, then create the order.
- * If order creation fails after the stock reservation succeeded, the reservation is
- * released by a compensating call.
- *
- * <p>Nothing retries a saga that failed. The caller has recorded the winner by then and
- * leaves the auction closed to bids; it ends up SETTLED with no order (README, Known Gaps).
+ * <p>Both services answer a repeated request with what the first one made. An attempt that
+ * failed anywhere is therefore repeated from the start, and nothing is taken back in between.
+ * Releasing the ticket when the order call fails looks tidy and is wrong: a call can fail after
+ * the order was made, and then the winner would have an order to pay and no ticket behind it.
  */
 @Service
 public class SettlementService {
@@ -38,70 +36,55 @@ public class SettlementService {
         this.orderFeignClient = orderFeignClient;
     }
 
+    /**
+     * One attempt. When it returns, the order exists.
+     *
+     * @throws SettlementRefusedException if there is no ticket for this lot; none is held then
+     * @throws RuntimeException           if anything else failed, which leaves open how far the
+     *                                    attempt got
+     */
     public void settle(Long auctionId, Long winnerId, BigDecimal amount, Long ticketTypeId) {
-        log.info("Starting settlement saga: auction={}, winner={}, amount={}",
-                auctionId, winnerId, amount);
-
-        // Step 1: reserve the winner's stock. Nothing to compensate if this fails.
-        Long reservationId = reserveStock(auctionId, winnerId, ticketTypeId);
-
-        // Step 2: create the order. If it fails, compensate step 1 before propagating.
-        try {
-            createOrder(auctionId, winnerId, amount);
-        } catch (RuntimeException e) {
-            compensateReservation(auctionId, reservationId);
-            throw e;
-        }
-
-        log.info("Settlement saga completed: auction={}, reservationId={}", auctionId, reservationId);
+        Long reservationId = reserveTicket(auctionId, winnerId, ticketTypeId);
+        createOrder(auctionId, winnerId, amount);
+        log.info("Settlement done: auction={}, winner={}, amount={}, reservationId={}",
+                auctionId, winnerId, amount, reservationId);
     }
 
-    private Long reserveStock(Long auctionId, Long winnerId, Long ticketTypeId) {
-        Map<String, Object> reserveBody = new HashMap<>();
-        reserveBody.put("auctionId", auctionId);
-        reserveBody.put("winnerId", winnerId);
-        reserveBody.put("ticketTypeId", ticketTypeId);
-        reserveBody.put("quantity", 1);
-
-        ApiResponse<Map<String, Object>> reserveResult = ticketFeignClient.settleReserve(reserveBody);
-        if (reserveResult == null || reserveResult.getCode() != 200 || reserveResult.getData() == null) {
-            throw new RuntimeException("Stock reservation failed: " +
-                    (reserveResult != null ? reserveResult.getMessage() : "null response"));
+    private Long reserveTicket(Long auctionId, Long winnerId, Long ticketTypeId) {
+        if (ticketTypeId == null) {
+            throw new SettlementRefusedException("the lot has no ticket type");
         }
 
-        Object id = reserveResult.getData().get("reservationId");
-        if (id == null) {
-            throw new RuntimeException("Stock reservation returned no reservationId");
+        Map<String, Object> request = new HashMap<>();
+        request.put("auctionId", auctionId);
+        request.put("winnerId", winnerId);
+        request.put("ticketTypeId", ticketTypeId);
+        request.put("quantity", 1);
+
+        ApiResponse<Map<String, Object>> answer;
+        try {
+            answer = ticketFeignClient.settleReserve(request);
+        } catch (FeignException.FeignClientException e) {
+            // Any 4xx: sold out, no such ticket type, or a reservation that was given back.
+            // A 5xx, a timeout and a lost connection are other exceptions.
+            throw new SettlementRefusedException("ticket-service refused: " + e.getMessage(), e);
         }
-        return Long.parseLong(id.toString());
+        if (answer == null || answer.getCode() != 200 || answer.getData() == null
+                || answer.getData().get("reservationId") == null) {
+            throw new IllegalStateException("ticket-service gave no reservation: " + answer);
+        }
+        return Long.valueOf(answer.getData().get("reservationId").toString());
     }
 
     private void createOrder(Long auctionId, Long winnerId, BigDecimal amount) {
-        Map<String, Object> orderBody = new HashMap<>();
-        orderBody.put("auctionId", auctionId);
-        orderBody.put("winnerId", winnerId);
-        orderBody.put("amount", amount);
+        Map<String, Object> request = new HashMap<>();
+        request.put("auctionId", auctionId);
+        request.put("winnerId", winnerId);
+        request.put("amount", amount);
 
-        ApiResponse<Map<String, Object>> orderResult = orderFeignClient.createAuctionOrder(orderBody);
-        if (orderResult == null || orderResult.getCode() != 200) {
-            throw new RuntimeException("Order creation failed: " +
-                    (orderResult != null ? orderResult.getMessage() : "null response"));
-        }
-    }
-
-    /**
-     * Best-effort compensation: release the stock reserved in step 1. The release is
-     * idempotent on the ticket side, so a failure here is logged (not retried inline)
-     * and the next settlement attempt — or a reconciliation job — can release it safely.
-     */
-    private void compensateReservation(Long auctionId, Long reservationId) {
-        try {
-            ticketFeignClient.settleRelease(Map.of("reservationId", reservationId));
-            log.warn("Compensated stock reservation after settlement failure: auction={}, reservationId={}",
-                    auctionId, reservationId);
-        } catch (Exception ce) {
-            log.error("Compensation FAILED; stock reservation may be leaked: auction={}, reservationId={}",
-                    auctionId, reservationId, ce);
+        ApiResponse<Map<String, Object>> answer = orderFeignClient.createAuctionOrder(request);
+        if (answer == null || answer.getCode() != 200) {
+            throw new IllegalStateException("order-service gave no order: " + answer);
         }
     }
 }

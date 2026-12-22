@@ -19,6 +19,8 @@ public class CreateAuctionRequest {
     @Size(max = 1000)
     private String description;
 
+    /** What the winner gets. A lot without one can take bids but never settle. */
+    @NotNull
     private Long ticketTypeId;
 
     @NotNull

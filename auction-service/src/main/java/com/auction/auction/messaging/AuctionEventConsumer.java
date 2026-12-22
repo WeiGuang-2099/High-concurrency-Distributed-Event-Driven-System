@@ -1,6 +1,7 @@
 package com.auction.auction.messaging;
 
 import com.auction.auction.domain.entity.Bid;
+import com.auction.auction.domain.enums.AuctionStatus;
 import com.auction.auction.repository.AuctionMapper;
 import com.auction.auction.repository.BidMapper;
 import com.auction.common.event.BaseEvent;
@@ -74,10 +75,12 @@ public class AuctionEventConsumer {
         }
 
         // Update auction snapshot in MySQL. Use compare-and-update so out-of-order
-        // events from different partitions cannot regress the highest bid.
+        // events from different partitions cannot regress the highest bid. And only while the
+        // lot is open: from its close on, these columns are what the winner has to pay.
         int rows = auctionMapper.update(null,
                 new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<com.auction.auction.domain.entity.Auction>()
                         .eq(com.auction.auction.domain.entity.Auction::getId, event.getAuctionId())
+                        .eq(com.auction.auction.domain.entity.Auction::getStatus, AuctionStatus.ACTIVE)
                         .and(w -> w
                                 .isNull(com.auction.auction.domain.entity.Auction::getCurrentHighestBid)
                                 .or()
@@ -85,7 +88,7 @@ public class AuctionEventConsumer {
                         .set(com.auction.auction.domain.entity.Auction::getCurrentHighestBid, event.getAmount())
                         .set(com.auction.auction.domain.entity.Auction::getCurrentHighestBidderId, event.getBidderId()));
         if (rows == 0) {
-            log.debug("Auction {} snapshot not updated (older bid amount)", event.getAuctionId());
+            log.debug("Auction {} snapshot not updated (older bid amount, or closed)", event.getAuctionId());
         }
 
         // Increment the hot list counter (used by /api/auctions/hot)

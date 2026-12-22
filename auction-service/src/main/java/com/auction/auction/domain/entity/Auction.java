@@ -42,6 +42,9 @@ public class Auction {
 
     private Long winnerId;
 
+    /** How often the settlement has been attempted; the number of the attempt that owns it. */
+    private Integer settleAttempts;
+
     @TableField(fill = FieldFill.INSERT)
     private LocalDateTime createdAt;
 

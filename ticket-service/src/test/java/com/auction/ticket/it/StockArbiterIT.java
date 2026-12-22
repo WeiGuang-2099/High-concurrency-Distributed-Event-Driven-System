@@ -57,7 +57,7 @@ class StockArbiterIT extends AbstractTicketServiceIT {
         TicketStockResponse created = createStock(930001L, "LOT", 1);
 
         // An auction settles on this ticket type: the winner's ticket is reserved.
-        ticketStockService.settleReserve(created.getStockId(), 42L, 1);
+        ticketStockService.settleReserve(930001L, created.getStockId(), 42L, 1);
 
         // The same ticket type is on general sale, and there is nothing left of it.
         assertThatThrownBy(() -> ticketStockService.reserve(43L, reserveRequest(930001L, "LOT", 1)))
@@ -172,7 +172,8 @@ class StockArbiterIT extends AbstractTicketServiceIT {
                 try {
                     startGate.await();
                     if (settlement) {
-                        ticketStockService.settleReserve(stockId, userId, 1);
+                        // An auction of its own each time, with this user as its winner.
+                        ticketStockService.settleReserve(userId, stockId, userId, 1);
                     } else {
                         ticketStockService.reserve(userId, reserveRequest(eventId, ticketType, 1));
                     }

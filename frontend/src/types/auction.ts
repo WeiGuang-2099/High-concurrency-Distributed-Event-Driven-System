@@ -3,7 +3,16 @@
  * Mirrors: com.auction.auction.controller.dto.*
  */
 
-export type AuctionStatus = 'PENDING' | 'ACTIVE' | 'SETTLED' | 'EXPIRED' | 'CANCELLED';
+export type AuctionStatus =
+  | 'PENDING'
+  | 'ACTIVE'
+  /** Closed with a winner who has no order yet. Lasts a moment, or as long as an outage. */
+  | 'SETTLING'
+  | 'SETTLED'
+  /** Closed with a winner, and there was no ticket to hand over. */
+  | 'SETTLEMENT_FAILED'
+  | 'EXPIRED'
+  | 'CANCELLED';
 
 export interface Auction {
   id: number;
@@ -23,7 +32,7 @@ export interface Auction {
 export interface CreateAuctionRequest {
   eventName: string;
   description?: string;
-  ticketTypeId?: number;
+  ticketTypeId: number;
   startingPrice: number;
   startTime: string;
   endTime: string;

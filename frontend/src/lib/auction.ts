@@ -1,9 +1,9 @@
 import type { Auction, AuctionStatus } from '@/types';
 
 /**
- * Where a lot is in its life, as an auctioneer would call it. The backend knows five
- * statuses; "going once" and "going twice" are the last minute and the last ten seconds of an
- * ACTIVE lot, worked out here from the time left.
+ * Where a lot is in its life, as an auctioneer would call it. "Going once" and "going twice"
+ * are the last minute and the last ten seconds of an ACTIVE lot, worked out here from the
+ * time left.
  */
 export type Stage =
   | 'pending'
@@ -12,6 +12,7 @@ export type Stage =
   | 'twice'
   | 'closing'
   | 'sold'
+  | 'onhold'
   | 'passed'
   | 'withdrawn';
 
@@ -22,15 +23,19 @@ export function stageOf(status: AuctionStatus, secondsLeft: number): Stage {
   switch (status) {
     case 'PENDING':
       return 'pending';
+    case 'SETTLING':
+      return 'closing';
     case 'SETTLED':
       return 'sold';
+    case 'SETTLEMENT_FAILED':
+      return 'onhold';
     case 'EXPIRED':
       return 'passed';
     case 'CANCELLED':
       return 'withdrawn';
     case 'ACTIVE':
     default:
-      // The clock has run out but the service has not settled the lot yet.
+      // The clock has run out but the service has not closed the lot yet.
       if (secondsLeft <= 0) return 'closing';
       if (secondsLeft <= GOING_TWICE_SECONDS) return 'twice';
       if (secondsLeft <= GOING_ONCE_SECONDS) return 'once';
@@ -45,6 +50,7 @@ export const STAGE_LABEL: Record<Stage, string> = {
   twice: 'Going twice',
   closing: 'Closing',
   sold: 'Sold',
+  onhold: 'On hold',
   passed: 'Passed in',
   withdrawn: 'Withdrawn',
 };

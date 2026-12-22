@@ -25,6 +25,9 @@ public class Reservation {
 
     private Long userId;
 
+    /** The auction whose winner this is held for; null for a buyer's reservation. */
+    private Long auctionId;
+
     private Integer quantity;
 
     private ReservationStatus status;

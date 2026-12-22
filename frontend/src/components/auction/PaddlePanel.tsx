@@ -44,6 +44,7 @@ function Paddle({ number }: { number: number }) {
 function standingOf(props: PaddlePanelProps): Standing {
   const { auction, stage, opensAt, price, leaderId, hasBids, myUserId, iHaveBid } = props;
   const leading = myUserId != null && leaderId === myUserId;
+  const won = myUserId != null && auction.winnerId === myUserId;
 
   switch (stage) {
     case 'pending':
@@ -52,12 +53,31 @@ function standingOf(props: PaddlePanelProps): Standing {
         note: `The opening price is ${formatMoney(auction.startingPrice)}.`,
       };
     case 'closing':
+      if (won) {
+        return {
+          title: `You won at ${formatMoney(price)}`,
+          tone: 'lead',
+          note: 'Your order is being prepared. This page changes when it is ready to pay.',
+        };
+      }
       return {
         title: 'The hammer is falling',
-        note: 'Bidding has closed. The result appears here in a moment.',
+        note: 'Bidding has closed. The result appears here as soon as it is final.',
+      };
+    case 'onhold':
+      if (won) {
+        return {
+          title: `You won at ${formatMoney(price)}, but the sale is on hold`,
+          tone: 'alert',
+          note: 'There was no ticket left to hand over. No order was created, so there is nothing to pay.',
+        };
+      }
+      return {
+        title: 'The sale is on hold',
+        note: 'Bidding has closed, and there was no ticket left to hand over to the winner.',
       };
     case 'sold':
-      if (myUserId != null && auction.winnerId === myUserId) {
+      if (won) {
         return {
           title: `Sold to you for ${formatMoney(price)}`,
           tone: 'lead',

@@ -26,6 +26,7 @@ const CHIP_CLASS: Record<Stage, string> = {
   twice: 'chip',
   closing: 'chip',
   sold: 'chip chip--wait',
+  onhold: 'chip chip--wait',
   passed: 'chip chip--wait',
   withdrawn: 'chip chip--wait',
 };

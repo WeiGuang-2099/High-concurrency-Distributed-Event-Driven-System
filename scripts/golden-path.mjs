@@ -69,6 +69,7 @@ await report.step('a user without the admin role cannot create an auction', asyn
     token: buyer.token,
     body: {
       eventName: 'not allowed',
+      ticketTypeId: 1,
       startingPrice: 1,
       startTime: localDateTime(new Date(Date.now() + 60_000)),
       endTime: localDateTime(new Date(Date.now() + 120_000)),
@@ -272,7 +273,8 @@ if (accountsReady) {
       'auction SETTLED',
       async () => {
         const a = await must('GET', `/api/auctions/${auction.id}`, { token: alice.token });
-        expect(a.status !== 'ACTIVE', 'still ACTIVE');
+        // SETTLING: closed, and the winner's order is not there yet.
+        expect(!['ACTIVE', 'SETTLING'].includes(a.status), `still ${a.status}`);
         return a;
       },
       { timeoutMs: (AUCTION_SECONDS + 15) * 1000, intervalMs: 500 },

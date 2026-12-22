@@ -6,12 +6,16 @@ CREATE TABLE IF NOT EXISTS `orders` (
     `id` BIGINT NOT NULL AUTO_INCREMENT,
     `user_id` BIGINT NOT NULL,
     `type` ENUM('AUCTION', 'TICKET') NOT NULL,
+    -- For a TICKET order the reservation, for an AUCTION order the auction.
     `reference_id` BIGINT DEFAULT NULL,
+    `auction_id` BIGINT GENERATED ALWAYS AS (IF(`type` = 'AUCTION', `reference_id`, NULL)) VIRTUAL,
     `amount` DECIMAL(10, 2) NOT NULL,
     `status` ENUM('CREATED', 'PAYING', 'PAID', 'COMPLETED', 'CANCELLED', 'EXPIRED') NOT NULL DEFAULT 'CREATED',
     `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     `paid_at` DATETIME DEFAULT NULL,
     PRIMARY KEY (`id`),
+    -- One order per auction, however often its settlement asks for one. NULLs do not collide.
+    UNIQUE KEY `uk_orders_auction_id` (`auction_id`),
     INDEX `idx_orders_user_id` (`user_id`),
     INDEX `idx_orders_status` (`status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

@@ -213,8 +213,8 @@ export default function AuctionDetailPage() {
 
   // The lot is due to change and has not yet: its opening time has come and it is still
   // PENDING (nothing is pushed when a lot opens), or its clock is at zero and it is still
-  // ACTIVE (in case the push that announces the result does not arrive). Ask again until
-  // the service has moved it on.
+  // ACTIVE or SETTLING (in case the push that announces the result does not arrive). Ask
+  // again until the service has moved it on.
   const overdue = stage === 'closing' || (stage === 'pending' && opensAt > 0 && now >= opensAt);
   useEffect(() => {
     if (!overdue) return;

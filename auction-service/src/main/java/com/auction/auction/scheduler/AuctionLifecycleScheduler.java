@@ -8,11 +8,9 @@ import com.auction.auction.repository.BidMapper;
 import com.auction.auction.service.AuctionCloser;
 import com.auction.auction.service.ClosingSnapshot;
 import com.auction.auction.service.RedisKeys;
-import com.auction.auction.service.SettlementService;
 import com.auction.common.event.KafkaTopics;
 import com.auction.common.event.auction.AuctionActivatedEvent;
 import com.auction.common.event.auction.AuctionExpiredEvent;
-import com.auction.common.event.auction.AuctionSettledEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -26,6 +24,15 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+/**
+ * Opens lots and closes them. A lot that closes with a winner is handed on by its status:
+ * {@link SettlementScheduler} takes it from there.
+ *
+ * <p>The two jobs never run at the same time, hence {@code synchronized}. A lot whose whole
+ * time passed while the service was down is due for both. If it were closed when its row
+ * already said ACTIVE and Redis did not yet, the opening would go on to set ACTIVE in Redis,
+ * and nothing would ever close it there again.
+ */
 @Component
 public class AuctionLifecycleScheduler {
 
@@ -36,24 +43,21 @@ public class AuctionLifecycleScheduler {
     private final StringRedisTemplate redis;
     private final AuctionCloser auctionCloser;
     private final KafkaTemplate<String, Object> kafkaTemplate;
-    private final SettlementService settlementService;
 
     public AuctionLifecycleScheduler(AuctionMapper auctionMapper,
                                      BidMapper bidMapper,
                                      StringRedisTemplate redis,
                                      AuctionCloser auctionCloser,
-                                     KafkaTemplate<String, Object> kafkaTemplate,
-                                     SettlementService settlementService) {
+                                     KafkaTemplate<String, Object> kafkaTemplate) {
         this.auctionMapper = auctionMapper;
         this.bidMapper = bidMapper;
         this.redis = redis;
         this.auctionCloser = auctionCloser;
         this.kafkaTemplate = kafkaTemplate;
-        this.settlementService = settlementService;
     }
 
     @Scheduled(fixedRateString = "${auction.scheduler.poll-interval-ms:1000}")
-    public void activatePending() {
+    public synchronized void activatePending() {
         List<Auction> readyToActivate = auctionMapper.findReadyToActivate(
                 AuctionStatus.PENDING.getValue(), LocalDateTime.now());
 
@@ -84,7 +88,7 @@ public class AuctionLifecycleScheduler {
     }
 
     @Scheduled(fixedRateString = "${auction.scheduler.poll-interval-ms:1000}")
-    public void expireActive() {
+    public synchronized void expireActive() {
         List<Auction> readyToExpire = auctionMapper.findReadyToExpire(
                 AuctionStatus.ACTIVE.getValue(), LocalDateTime.now());
 
@@ -115,24 +119,11 @@ public class AuctionLifecycleScheduler {
             return;
         }
 
-        if (auctionMapper.markSettled(auctionId, winner.bidderId(), winner.amount()) == 0) {
+        if (auctionMapper.markSettling(auctionId, winner.bidderId(), winner.amount()) == 0) {
             // Another instance recorded the result first.
             return;
         }
-        try {
-            settlementService.settle(auctionId, winner.bidderId(), winner.amount(), auction.getTicketTypeId());
-        } catch (Exception e) {
-            // Bidding stays closed. The winner is on record, so a bid accepted from here on
-            // could never win and would still have been told 201. What is missing is the
-            // retry: the auction is left SETTLED with no order (README, Known Gaps).
-            log.error("Settlement saga failed for auction={}, winner={}, amount={}; "
-                            + "no order was created and nothing retries it",
-                    auctionId, winner.bidderId(), winner.amount(), e);
-            return;
-        }
-        publish(auctionId, new AuctionSettledEvent(
-                auctionId, winner.bidderId(), winner.amount(), auction.getTicketTypeId()));
-        log.info("Auction {} settled: winner={} amount={}", auctionId, winner.bidderId(), winner.amount());
+        log.info("Auction {} closed: winner={} amount={}", auctionId, winner.bidderId(), winner.amount());
     }
 
     /**

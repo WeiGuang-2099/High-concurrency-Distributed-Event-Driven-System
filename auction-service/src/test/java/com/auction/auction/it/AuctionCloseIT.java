@@ -1,50 +1,18 @@
 package com.auction.auction.it;
 
-import com.auction.auction.AuctionServiceApplication;
-import com.auction.auction.controller.dto.CreateAuctionRequest;
 import com.auction.auction.domain.entity.Auction;
 import com.auction.auction.domain.entity.Bid;
 import com.auction.auction.domain.enums.AuctionStatus;
-import com.auction.auction.repository.AuctionMapper;
-import com.auction.auction.repository.BidMapper;
-import com.auction.auction.service.AuctionService;
 import com.auction.auction.service.RedisKeys;
-import com.auction.common.security.GatewayHeaders;
-import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
-import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
-import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.github.tomakehurst.wiremock.WireMockServer;
-import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
-import com.github.tomakehurst.wiremock.verification.LoggedRequest;
-import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.web.client.TestRestTemplate;
-import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.http.HttpEntity;
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.MediaType;
 import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
 import org.springframework.kafka.listener.MessageListenerContainer;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.KafkaContainer;
-import org.testcontainers.containers.MySQLContainer;
-import org.testcontainers.utility.DockerImageName;
-import org.testcontainers.utility.MountableFile;
 
 import java.math.BigDecimal;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.time.Duration;
-import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -55,101 +23,27 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
-import static com.github.tomakehurst.wiremock.client.WireMock.okJson;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
-import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
 /**
- * Who wins when an auction closes, on the whole service: real MySQL, Redis and Kafka, the
- * lifecycle scheduler running on its production schedule, and ticket-service and
- * order-service played by WireMock behind the same Feign and load-balancer stack.
+ * Who wins when an auction closes, on the whole service with its scheduler running.
  *
  * <p>A bid is accepted in Redis and answered with 201 at once. Its row reaches the MySQL bid
  * table later, by way of the outbox stream, the relay, Kafka and a consumer. So at the moment
  * an auction closes MySQL may not have heard of the highest bid yet, and a close that asks
  * MySQL who won will hand the lot to an earlier, lower bidder, or declare that nobody bid.
  *
- * <p>Nothing in here calls the scheduler. A test moves the auction's end time, or lets it
- * arrive, and waits for the service to act. To hold the bid table back deterministically a
- * test stops the consumer that fills it, which is what consumer lag looks like from outside.
+ * <p>To hold the bid table back deterministically a test stops the consumer that fills it,
+ * which is what consumer lag looks like from outside.
  */
-@SpringBootTest(classes = AuctionServiceApplication.class,
-        webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = {
-                // Keep the test hermetic: no config-server fetch, no Eureka registration.
-                "spring.cloud.config.enabled=false",
-                "eureka.client.enabled=false",
-                "management.tracing.enabled=false"})
-class AuctionCloseIT {
+class AuctionCloseIT extends AbstractAuctionServiceIT {
 
-    private static final String RESERVE_URL = "/api/tickets/internal/settle-reserve";
-    private static final String RELEASE_URL = "/api/tickets/internal/settle-release";
-    private static final String ORDER_URL = "/api/orders/internal/auction";
     private static final String PERSISTOR_GROUP = "auction-service-bid-persistor";
-    private static final long TICKET_TYPE_ID = 77L;
 
-    static final MySQLContainer<?> MYSQL = new MySQLContainer<>(DockerImageName.parse("mysql:8.0"))
-            .withDatabaseName("auction_db")
-            // The schema docker-compose gives the real stack.
-            .withCopyFileToContainer(
-                    MountableFile.forHostPath(repoFile("deploy/mysql/init/02-auction-db.sql")),
-                    "/docker-entrypoint-initdb.d/01-auction-db.sql");
-    static final GenericContainer<?> REDIS =
-            new GenericContainer<>(DockerImageName.parse("redis:7-alpine")).withExposedPorts(6379);
-    static final KafkaContainer KAFKA =
-            new KafkaContainer(DockerImageName.parse("confluentinc/cp-kafka:7.4.4"));
-    static final WireMockServer WIRE_MOCK =
-            new WireMockServer(WireMockConfiguration.options().dynamicPort());
-
-    static {
-        MYSQL.start();
-        REDIS.start();
-        KAFKA.start();
-        WIRE_MOCK.start();
-    }
-
-    @DynamicPropertySource
-    static void containerProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", MYSQL::getJdbcUrl);
-        registry.add("spring.datasource.username", MYSQL::getUsername);
-        registry.add("spring.datasource.password", MYSQL::getPassword);
-        registry.add("spring.data.redis.host", REDIS::getHost);
-        registry.add("spring.data.redis.port", () -> REDIS.getMappedPort(6379));
-        registry.add("spring.kafka.bootstrap-servers", KAFKA::getBootstrapServers);
-        registry.add("spring.cloud.discovery.client.simple.instances.ticket-service[0].uri",
-                WIRE_MOCK::baseUrl);
-        registry.add("spring.cloud.discovery.client.simple.instances.order-service[0].uri",
-                WIRE_MOCK::baseUrl);
-    }
-
-    @AfterAll
-    static void stopWireMock() {
-        WIRE_MOCK.stop();
-    }
-
-    @Autowired private AuctionService auctionService;
-    @Autowired private AuctionMapper auctionMapper;
-    @Autowired private BidMapper bidMapper;
-    @Autowired private StringRedisTemplate redis;
-    @Autowired private TestRestTemplate http;
     @Autowired private KafkaListenerEndpointRegistry listeners;
-
-    private final ObjectMapper json = new ObjectMapper()
-            .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
-
-    @BeforeEach
-    void settlementSucceedsByDefault() {
-        WIRE_MOCK.resetAll();
-        WIRE_MOCK.stubFor(post(urlEqualTo(RESERVE_URL)).willReturn(okJson(
-                apiResponse(200, "{\"reservationId\":42}"))));
-        WIRE_MOCK.stubFor(post(urlEqualTo(RELEASE_URL)).willReturn(okJson(
-                apiResponse(200, "null"))));
-        WIRE_MOCK.stubFor(post(urlEqualTo(ORDER_URL)).willReturn(okJson(
-                apiResponse(200, "{\"orderId\":7}"))));
-    }
 
     @AfterEach
     void letTheBidTableCatchUpAgain() {
@@ -179,9 +73,6 @@ class AuctionCloseIT {
         assertThat(closed.getCurrentHighestBidderId()).isEqualTo(9L);
         assertThat(bidRows(auctionId)).as("the winner was decided without the bid table").isEmpty();
 
-        // The result is recorded first and the saga runs after it, so the calls trail the row.
-        await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
-                assertThat(requestsFor(ORDER_URL, auctionId)).isNotEmpty());
         JsonNode order = onlyRequestFor(ORDER_URL, auctionId);
         assertThat(order.get("winnerId").asLong()).isEqualTo(9L);
         assertThat(order.get("amount").decimalValue()).isEqualByComparingTo("150.00");
@@ -398,8 +289,7 @@ class AuctionCloseIT {
      */
     @Test
     void whenSettlementFails_theAuctionStaysClosedToBids() {
-        WIRE_MOCK.stubFor(post(urlEqualTo(RESERVE_URL)).willReturn(okJson(
-                apiResponse(400, "null"))));
+        WIRE_MOCK.stubFor(post(urlEqualTo(RESERVE_URL)).willReturn(error(400, "Out of stock")));
         long auctionId = openAuction("Lot whose settlement fails", "100.00");
         assertThat(bid(auctionId, 9L, "150.00")).isEqualTo(201);
 
@@ -415,46 +305,11 @@ class AuctionCloseIT {
 
     // ---- helpers ----
 
-    private long openAuction(String name, String startingPrice) {
-        return openAuction(name, startingPrice, Duration.ofHours(1));
-    }
-
-    /** Creates an auction the way the admin API does and waits for the scheduler to open it. */
-    private long openAuction(String name, String startingPrice, Duration runsFor) {
-        LocalDateTime start = LocalDateTime.now().plusSeconds(1);
-        CreateAuctionRequest request = new CreateAuctionRequest();
-        request.setEventName(name);
-        request.setStartingPrice(new BigDecimal(startingPrice));
-        request.setTicketTypeId(TICKET_TYPE_ID);
-        request.setStartTime(start);
-        request.setEndTime(start.plus(runsFor));
-        long auctionId = auctionService.createAuction(request, 1L).getId();
-
-        await().atMost(Duration.ofSeconds(20)).untilAsserted(() ->
-                assertThat(redis.opsForValue().get(RedisKeys.auctionStatus(auctionId))).isEqualTo("ACTIVE"));
-        return auctionId;
-    }
-
-    /** The end time arrives. The scheduler notices on its own, within a poll interval. */
-    private void endNow(long auctionId) {
-        auctionMapper.update(null, new UpdateWrapper<Auction>()
-                .eq("id", auctionId)
-                .set("end_time", LocalDateTime.now().minusSeconds(1)));
-    }
-
     private Auction awaitClosed(long auctionId) {
         await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
                 assertThat(auctionMapper.selectById(auctionId).getStatus())
                         .isIn(AuctionStatus.SETTLED, AuctionStatus.EXPIRED));
         return auctionMapper.selectById(auctionId);
-    }
-
-    private List<Bid> bidRows(long auctionId) {
-        return bidMapper.selectList(new QueryWrapper<Bid>().eq("auction_id", auctionId));
-    }
-
-    private long bidRowCount(long auctionId) {
-        return bidMapper.selectCount(new QueryWrapper<Bid>().eq("auction_id", auctionId));
     }
 
     private MessageListenerContainer persistor() {
@@ -467,64 +322,5 @@ class AuctionCloseIT {
     /** From here on accepted bids reach Kafka and stop there, as they do while the consumer lags. */
     private void holdTheBidTableBack() {
         persistor().stop();
-    }
-
-    private int bid(long auctionId, long userId, String amount) {
-        return bidAnswer(auctionId, userId, amount).status();
-    }
-
-    /** A bid as the gateway would forward it. */
-    private BidAnswer bidAnswer(long auctionId, long userId, String amount) {
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        headers.set(GatewayHeaders.USER_ID, String.valueOf(userId));
-        headers.set(GatewayHeaders.USERNAME, "bidder" + userId);
-        headers.set(GatewayHeaders.USER_ROLES, "USER");
-        var response = http.postForEntity("/api/auctions/" + auctionId + "/bids",
-                new HttpEntity<>("{\"amount\":" + amount + "}", headers), String.class);
-        return new BidAnswer(response.getStatusCode().value(),
-                response.getBody() == null ? "" : response.getBody());
-    }
-
-    private record BidAnswer(int status, String body) {
-    }
-
-    private List<JsonNode> requestsFor(String url, long auctionId) {
-        return WIRE_MOCK.findAll(postRequestedFor(urlEqualTo(url))).stream()
-                .map(LoggedRequest::getBodyAsString)
-                .map(this::parse)
-                .filter(body -> body.path("auctionId").asLong() == auctionId)
-                .toList();
-    }
-
-    private JsonNode onlyRequestFor(String url, long auctionId) {
-        List<JsonNode> requests = requestsFor(url, auctionId);
-        assertThat(requests).as("exactly one call to %s for auction %s", url, auctionId).hasSize(1);
-        return requests.get(0);
-    }
-
-    private JsonNode parse(String body) {
-        try {
-            return json.readTree(body);
-        } catch (Exception e) {
-            throw new IllegalStateException("not JSON: " + body, e);
-        }
-    }
-
-    private static String apiResponse(int code, String dataJson) {
-        return "{\"code\":" + code + ",\"message\":\"test\",\"data\":" + dataJson + "}";
-    }
-
-    /** Failsafe runs in the module directory; the schema lives at the repository root. */
-    private static Path repoFile(String relative) {
-        Path dir = Paths.get("").toAbsolutePath();
-        while (dir != null) {
-            Path candidate = dir.resolve(relative);
-            if (Files.exists(candidate)) {
-                return candidate;
-            }
-            dir = dir.getParent();
-        }
-        throw new IllegalStateException("Cannot locate " + relative + " above " + Paths.get("").toAbsolutePath());
     }
 }
