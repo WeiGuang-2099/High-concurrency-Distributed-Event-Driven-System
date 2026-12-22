@@ -210,6 +210,7 @@ moves to "Holds" only when a test that fails without the fix is in the repositor
 | Timed-out reservations give their stock back | Holds | `StockReleaseTimeoutIT` |
 | Per-user rate limit on the reserve and bid routes | Holds | `GatewayRateLimitIT` (including the two ways around the limiter that used to work), k6 `gateway-rate-limit.js` |
 | Through the gateway, only the listed (method, path) pairs reach a service; service-to-service endpoints, reservation confirm and the benchmark endpoint do not | Holds at the gateway. The service ports themselves trust any caller (see below) | `GatewayAllowListIT` |
+| On the push channel a client can only listen, and only after signing in: whatever it tries to publish is refused and reaches nobody. The ticket topics do not say who reserved, or which reservation it was | Holds. The token is checked when a session opens and not again, and knowing the random id of an open session is enough to take it over (see below) | `StompPushAuthIT` (hand-written STOMP frames and real Kafka events, against the whole service) |
 | A user can go the whole way through the gateway: register, buy a ticket at its listed price and pay, bid, win, pay, and be notified at each step | Holds, with one step missing: the auction winner's ticket is never issued (see below) | `scripts/golden-path.mjs`, run by hand against a running stack, not in CI. It reports the missing step as a known gap |
 | The highest accepted bid wins the auction, however far the MySQL bid table is behind at the close | Holds, bounded by the same Redis durability as an accepted bid ([ADR-0009](docs/adr/0009-winner-from-the-closing-snapshot.md)) | `AuctionCloseIT` (the scheduler on its real schedule, with the bid consumer stopped), `AuctionLifecycleSchedulerTest`, `AuctionCloserTest`, `AuctionStateWarmerTest`, `PlaceBidRequestValidationTest`, k6 `auction-close.js` |
 | A failed settlement is retried until it succeeds | **Does not hold yet** | `SettlementSagaIT` covers the compensation call only |
@@ -260,6 +261,15 @@ Known gaps, found in a full review of this codebase and not fixed yet:
   (`a***e`), but the `/topic/auction/{id}` message that announces each bid to everyone watching
   the lot carries `bidderName` unmasked. The bidder pages show paddle numbers and never display
   the name, but the masking protects nothing until the push is masked as well.
+- **A push session outlives its token.** The JWT is checked when the session opens and not
+  again, so the session stays open after the token expires. A token revoked by signing out still
+  opens new sessions until it expires: the list of revoked tokens is in Redis, and
+  notification-service does not read it. Either way the session can only listen.
+- **A push session belongs to whoever knows its id.** SockJS puts a random session id in the URL
+  (`/ws/notifications/{server}/{session}/websocket`) and hands a live session over to a second
+  connection that asks for the same id, without a token. The second client then hears what the
+  first one subscribed to, and the first hears nothing more. The id is too long to guess, but a
+  URL is not a place for a secret. A plain WebSocket endpoint would not have the problem.
 - **No page lists the events with tickets on sale.** `/tickets/{eventId}` is reached by URL
   (the seed script prints the ones it creates). The admin dashboard shows auction figures only:
   there is no endpoint that lets an admin read other users' orders.
@@ -535,7 +545,17 @@ gateway does not route them. They answer on the service port, `:8085`, for local
 Real-time notifications are pushed over STOMP on a SockJS endpoint, `/ws/notifications`, reached
 through the gateway (`http://localhost:8080/ws/notifications`). A browser cannot attach an
 `Authorization` header to the handshake, so these routes are public at the HTTP layer and the
-JWT is checked on the STOMP `CONNECT` frame.
+JWT is checked on the frame that opens the session: `CONNECT`, or `STOMP`, which the protocol
+defines as the same thing. After that a client can subscribe to topics, each by its name, and do
+nothing else. Whatever it tries to publish is refused, and so is a pattern such as `/topic/**`:
+the client gets an `ERROR` frame and the connection is closed.
+
+Topics are shared by everyone signed in, so they are meant to carry only what the API shows to
+everyone signed in (the bidder's name in the bid push is the exception, see the known gaps).
+Messages about a lot name accounts by id, which is the paddle number. Messages about reservations
+say how many tickets moved and not whose they are. A confirmation concerns one buyer and nobody
+else, so it is not pushed at all: it is stored as a notification for that buyer, read from
+`GET /api/notifications`.
 
 ## Testing
 
@@ -575,7 +595,7 @@ mvn test
 
 ### Integration Tests (Testcontainers)
 
-216 tests across 14 classes, run by `mvn verify` against real MySQL / Redis / Kafka / MongoDB /
+253 tests across 15 classes, run by `mvn verify` against real MySQL / Redis / Kafka / MongoDB /
 RabbitMQ containers; 163 of them are the cases of `GatewayAllowListIT`, one per path or
 endpoint. These exist because the failures worth catching here are the ones a mock cannot have:
 at-least-once redelivery, a dead consumer, a broker that is down.
@@ -595,6 +615,14 @@ socket, because the usual test clients tidy a path such as `/api/tickets//reserv
 leaves the JVM. After the fix each change was reverted on its own to check that a test failed;
 one test did not, and turned out to be blind to the exact value it was written to catch.
 
+`StompPushAuthIT` writes its STOMP frames by hand for the same reason. A client library opens
+with `CONNECT` and waits for the answer, so it cannot send the frames that mattered most:
+`STOMP`, which opened a session with no token, and a `SEND` before any session was open, which
+was broadcast to everyone watching the lot. Nor can it put several frames in one message. The
+first version of the fix refused a bad frame, and the server then went on to the next one: a
+`CONNECT` there opened a session that outlived its connection, ready for anyone who asked for its
+id. No test noticed. A review did, and the case is a test now.
+
 | Service | Test | What it pins down |
 |---------|------|-------------------|
 | ticket-service | `ConcurrentReserveIT` | 200 threads vs 100 stock: zero oversell, Redis == MySQL |
@@ -611,6 +639,7 @@ one test did not, and turned out to be blind to the exact value it was written t
 | gateway-service | `GatewayRateLimitIT` | Per-user token bucket with real Redis and real JWTs; the two paths that used to go around it (`/{service-id}/**`, an empty path segment) reach nothing; a listed route whose service is down is 503 |
 | gateway-service | `GatewayAllowListIT` | The route table is exactly the allow-list; every listed endpoint reaches its own service and needs a token unless marked public; unlisted, internal and non-canonical requests are refused and never forwarded; bad tokens are 401; identity headers come only from the token |
 | notification-service | `NotificationPipelineIT` | A Kafka event becomes a stored notification through the real listeners and is not dead-lettered; one whose handling keeps failing is dead-lettered after its retries and logged |
+| notification-service | `StompPushAuthIT` | No session opens without a valid token, by either verb, and none opens again once it has ended; a message from a client is refused and reaches nobody, over WebSocket or HTTP, signed in or not; a subscription names one topic; a real event still reaches a signed-in watcher; ticket pushes carry no buyer and no reservation; the browser client's other frames do not end its session |
 
 ```bash
 mvn verify          # unit + integration (needs Docker)
@@ -648,7 +677,7 @@ k6 run --local-ips=127.0.0.2,127.0.0.3,127.0.0.4,127.0.0.5 -e ITERATIONS=20000 -
 | P5 | Event log (MongoDB append-only, CQRS projections, replay) | Done |
 | P6 | Frontend (React SPA, WebSocket notifications) | Done |
 | P7 | Observability (distributed tracing, structured logging, rate limiting) | Micrometer+Brave+Zipkin tracing, structured JSON logging to ELK, and gateway per-user rate limiting (Spring Cloud Gateway RequestRateLimiter + Redis token bucket) done; Kibana dashboards pending |
-| P8 | Testing (unit, integration, K6 load tests) | Done — 245 unit tests + 216 Testcontainers integration tests (`mvn verify`) + an end-to-end smoke script (`scripts/golden-path.mjs`) + k6 load tests (zero oversell, optimistic-vs-pessimistic, gateway rate limiting, auction-bid throughput with no-lost-bids invariant) |
+| P8 | Testing (unit, integration, K6 load tests) | Done — 245 unit tests + 253 Testcontainers integration tests (`mvn verify`) + an end-to-end smoke script (`scripts/golden-path.mjs`) + k6 load tests (zero oversell, optimistic-vs-pessimistic, gateway rate limiting, auction-bid throughput with no-lost-bids invariant) |
 | P9 | README, architecture decision records, demo guide | This README + [8 ADRs](docs/adr/); rendered diagrams and demo guide pending |
 | P10 | Event durability (transactional outbox) | Bid path done (Redis Stream, [ADR-0005](docs/adr/0005-redis-stream-outbox-for-bid-durability.md)); ticket path done (MySQL table, [ADR-0007](docs/adr/0007-transactional-outbox-for-mysql-backed-paths.md)); **order and auction lifecycle events still publish after their MySQL write and keep the dual-write gap** |
 | P11 | Cloud deployment (AWS, Terraform) | Not started |
