@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { getAuction, listBids, placeBid } from '@/api/auction';
+import { getAuction, placeBid } from '@/api/auction';
 import BidLadder from '@/components/auction/BidLadder';
 import PaddlePanel from '@/components/auction/PaddlePanel';
 import StageBar from '@/components/auction/StageBar';
+import { useBids } from '@/hooks/useBids';
 import { useNow } from '@/hooks/useNow';
 import { useStompSubscription } from '@/hooks/useStompSubscription';
 import {
@@ -21,7 +22,6 @@ import { useAuthStore } from '@/store/authStore';
 import type {
   AuctionExpiredMessage,
   AuctionSettledMessage,
-  BidHistoryItem,
   BidUpdateMessage,
   OutbidNotificationMessage,
 } from '@/types';
@@ -47,15 +47,17 @@ const OVERDUE_POLL_MS = 2000;
  */
 export default function AuctionDetailPage() {
   const { id } = useParams<{ id: string }>();
-  const auctionId = id!;
+  // Going from one lot to another starts a new page. Nothing of the first may show on the second.
+  return <LotPage key={id} auctionId={id!} />;
+}
+
+function LotPage({ auctionId }: { auctionId: string }) {
   const queryClient = useQueryClient();
   const me = useAuthStore((s) => s.user);
   const myUserId = me?.id;
   const myUsername = me?.username;
   const now = useNow();
 
-  // The bids on screen: what the server last listed, plus any that arrived since.
-  const [liveBids, setLiveBids] = useState<BidHistoryItem[]>([]);
   const [pendingAmount, setPendingAmount] = useState<number | null>(null);
 
   const {
@@ -70,36 +72,14 @@ export default function AuctionDetailPage() {
     enabled: !!auctionId,
   });
 
-  const { data: bidsPage } = useQuery({
-    queryKey: ['bids', auctionId],
-    queryFn: () => listBids(auctionId, 0, 20),
-    enabled: !!auctionId,
-  });
+  const { bids, total: totalBids, showBid } = useBids(auctionId, auction);
 
   const refreshLot = useCallback(() => {
     queryClient.invalidateQueries({ queryKey: ['auction', auctionId] });
-    queryClient.invalidateQueries({ queryKey: ['bids', auctionId] });
+    // A read of the list that is under way may finish: when bids come in faster than answers,
+    // none would otherwise. If the latest bid is not in it, useBids reads the list again.
+    queryClient.invalidateQueries({ queryKey: ['bids', auctionId] }, { cancelRefetch: false });
   }, [auctionId, queryClient]);
-
-  // What the server lists replaces what was collected from the socket in the meantime.
-  // Starts undefined, not at the current answer, so an answer already cached on mount is taken.
-  const [listedPage, setListedPage] = useState<typeof bidsPage>();
-  if (bidsPage !== listedPage) {
-    setListedPage(bidsPage);
-    if (bidsPage?.items) {
-      setLiveBids(bidsPage.items);
-    }
-  }
-
-  /** Put a bid at the top of the ladder at once, without waiting for the list to be re-read. */
-  const showBid = useCallback((bid: BidHistoryItem) => {
-    setLiveBids((prev) => {
-      const highest = prev[0]?.amount ?? 0;
-      // Already shown (the socket and the POST answer both report a bid), or out of date.
-      if (bid.amount <= highest) return prev;
-      return [bid, ...prev];
-    });
-  }, []);
 
   const bidMutation = useMutation({
     mutationFn: (amount: number) => placeBid(auctionId, { amount }),
@@ -126,26 +106,18 @@ export default function AuctionDetailPage() {
 
   const handleBidUpdate = useCallback(
     (msg: BidUpdateMessage) => {
-      setLiveBids((prev) => {
-        const highest = prev[0]?.amount ?? 0;
-        if (msg.amount <= highest) return prev;
-        // The message carries the bidder's full username and no id. The bid list masks
-        // names ("b*n") and the room goes by paddle number, so the name is not kept: unless
-        // the bid is the viewer's own, the rung has no paddle until the list is re-read,
-        // which refreshLot() below starts at once.
-        return [
-          {
-            bidderId: msg.bidderName === myUsername ? (myUserId ?? 0) : 0,
-            bidderUsername: '',
-            amount: msg.amount,
-            bidTime: msg.timestamp,
-          },
-          ...prev,
-        ];
+      // The message carries the bidder's full username and no id. The bid list masks names
+      // ("b*n") and the room goes by paddle number, so the name is not kept: unless the bid is
+      // the viewer's own, the rung has no paddle until the list has the bid.
+      showBid({
+        bidderId: msg.bidderName === myUsername ? (myUserId ?? 0) : 0,
+        bidderUsername: '',
+        amount: msg.amount,
+        bidTime: msg.timestamp,
       });
       refreshLot();
     },
-    [myUserId, myUsername, refreshLot],
+    [myUserId, myUsername, refreshLot, showBid],
   );
 
   const handleOutbid = useCallback(
@@ -249,13 +221,13 @@ export default function AuctionDetailPage() {
   }
 
   // A bid can reach the page over the socket before the lot itself has been re-read.
-  const topBid = liveBids[0];
+  const topBid = bids[0];
   const price = Math.max(priceToBeat(auction), topBid?.amount ?? 0);
   const leaderId =
     topBid && topBid.amount >= price
       ? topBid.bidderId || undefined
       : auction.currentHighestBidderId;
-  const iHaveBid = myUserId != null && liveBids.some((b) => b.bidderId === myUserId);
+  const iHaveBid = myUserId != null && bids.some((b) => b.bidderId === myUserId);
 
   return (
     <div className="page">
@@ -277,8 +249,8 @@ export default function AuctionDetailPage() {
         <BidLadder
           auction={auction}
           opensAt={opensAt}
-          bids={liveBids}
-          totalBids={Math.max(bidsPage?.total ?? 0, liveBids.length)}
+          bids={bids}
+          totalBids={totalBids}
           price={price}
           biddable={isBiddable(stage)}
           myUserId={myUserId}
@@ -291,7 +263,7 @@ export default function AuctionDetailPage() {
           opensAt={opensAt}
           price={price}
           leaderId={leaderId}
-          hasBids={liveBids.length > 0 || auction.currentHighestBid != null}
+          hasBids={bids.length > 0 || auction.currentHighestBid != null}
           myUserId={myUserId}
           iHaveBid={iHaveBid}
           pendingAmount={pendingAmount}
