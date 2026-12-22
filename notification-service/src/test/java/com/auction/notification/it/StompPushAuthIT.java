@@ -19,6 +19,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -285,8 +286,9 @@ class StompPushAuthIT {
     }
 
     /** Without a WebSocket, SockJS sends its frames as HTTP requests. The gateway lets those through too. */
-    @Test
-    void aMessageSentOverHttp_isRefused_andReachesNobody() throws Exception {
+    @ParameterizedTest(name = "signed in: {0}")
+    @ValueSource(booleans = {false, true})
+    void aMessageSentOverHttp_isRefused_andReachesNobody(boolean signedIn) throws Exception {
         String topic = "/topic/auction/" + NEXT_ID.incrementAndGet() + "/settled";
         String session = "/ws/notifications/000/" + UUID.randomUUID();
 
@@ -295,11 +297,14 @@ class StompPushAuthIT {
             watcher.send(subscribe("sub-0", topic));
             awaitServerHeard(watcher, topic);
 
-            assertThat(http.postForObject(session + "/xhr", null, String.class)).as("opened").isEqualTo("o\n");
-            http.postForObject(session + "/xhr_send",
-                    json.writeValueAsString(List.of(message("SEND", topic, "{\"forged\":true}"))), String.class);
+            assertThat(poll(session)).as("opened").isEqualTo("o\n");
+            if (signedIn) {
+                sendOverHttp(session, opening("CONNECT", "Bearer " + TestTokens.mint(FORGER_ID)));
+                assertThat(poll(session)).as("signed in").startsWith("a[\"CONNECTED");
+            }
+            sendOverHttp(session, message("SEND", topic, "{\"forged\":true}"));
 
-            assertThat(http.postForObject(session + "/xhr", null, String.class)).as("closed").startsWith("c[");
+            assertThat(poll(session)).as("closed").startsWith("c[");
             awaitServerHeard(watcher, topic);
             assertThat(bodies(watcher, topic)).as("what the watcher was told")
                     .noneMatch(body -> body.contains("forged"));
@@ -328,6 +333,23 @@ class StompPushAuthIT {
     void aClientThatHasNotSignedIn_cannotSubscribe() {
         try (RawStompClient client = RawStompClient.open(port)) {
             client.send(subscribe("sub-0", "/topic/auction/" + NEXT_ID.incrementAndGet()));
+
+            assertRefused(client);
+        }
+    }
+
+    /**
+     * Everything the server pushes is under {@code /topic/}. Spring knows other destinations and
+     * takes some of them to the broker by a way of its own, so none of them is let in, whether or
+     * not anything would come of it today. A frame that names no destination at all is refused too.
+     */
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"/user/topic/auction/1", "/user/queue/x", "/queue/x", "/app/x", "/topics/auction/1"})
+    void aSubscriptionToAnythingButATopic_isRefused(String destination) {
+        try (RawStompClient client = RawStompClient.open(port)) {
+            signIn(client, WATCHER_ID);
+            client.send(subscribe("sub-0", destination));
 
             assertRefused(client);
         }
@@ -458,7 +480,9 @@ class StompPushAuthIT {
     }
 
     private static String subscribe(String id, String destination) {
-        return frame("SUBSCRIBE", List.of("id:" + id, "destination:" + destination), "");
+        return frame("SUBSCRIBE", destination == null
+                ? List.of("id:" + id)
+                : List.of("id:" + id, "destination:" + destination), "");
     }
 
     private static String message(String verb, String destination, String body) {
@@ -468,6 +492,15 @@ class StompPushAuthIT {
     private static void signIn(RawStompClient client, long userId) {
         client.send(opening("CONNECT", "Bearer " + TestTokens.mint(userId)));
         await().atMost(PATIENCE).until(() -> !client.received("CONNECTED").isEmpty());
+    }
+
+    private void sendOverHttp(String session, String frame) throws Exception {
+        http.postForObject(session + "/xhr_send", json.writeValueAsString(List.of(frame)), String.class);
+    }
+
+    /** One long poll. It answers as soon as the server has something to say. */
+    private String poll(String session) {
+        return http.postForObject(session + "/xhr", null, String.class);
     }
 
     // --- observations -------------------------------------------------------------------

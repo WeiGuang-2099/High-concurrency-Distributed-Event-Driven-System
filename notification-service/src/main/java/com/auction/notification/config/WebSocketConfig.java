@@ -19,8 +19,9 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
 
     @Override
     public void configureMessageBroker(MessageBrokerRegistry config) {
-        // Clients subscribe to destinations prefixed with /topic and send nothing: there is no
-        // @MessageMapping to send to, and WebSocketAuthInterceptor refuses the attempt.
+        // Clients subscribe to destinations under /topic/ and do nothing else. There is no
+        // @MessageMapping to send to, and WebSocketAuthInterceptor refuses a message from a client
+        // and a subscription to any other destination.
         config.enableSimpleBroker("/topic");
     }
 

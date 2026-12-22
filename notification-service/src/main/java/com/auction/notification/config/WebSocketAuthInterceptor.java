@@ -7,6 +7,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.MessageChannel;
+import org.springframework.messaging.simp.SimpMessageType;
 import org.springframework.messaging.simp.stomp.StompHeaderAccessor;
 import org.springframework.messaging.support.ChannelInterceptor;
 import org.springframework.messaging.support.MessageHeaderAccessor;
@@ -27,8 +28,8 @@ import java.util.Map;
  * frames as the only place to stop a client, and every frame a client sends passes through here.
  *
  * <p>The channel is one-way: a client opens a session with a valid token and then listens to
- * the topics it names. A frame that is not on the list below is refused, which Spring turns into
- * an ERROR frame and a closed connection.
+ * the topics it names, each in full and under {@code /topic/}. A frame that is not on the list
+ * below is refused, which Spring turns into an ERROR frame and a closed connection.
  *
  * <p>The list goes by message type, not by STOMP verb, because the type is what Spring acts on
  * and more than one verb can have the same one. STOMP opens a session exactly as CONNECT does.
@@ -95,10 +96,19 @@ public class WebSocketAuthInterceptor implements ChannelInterceptor {
                 if (ended || accessor.getUser() == null) {
                     throw refused(accessor, "the session is not signed in");
                 }
+                String destination = accessor.getDestination();
+                // The server pushes under /topic/ and nowhere else. Spring knows more destinations:
+                // it rewrites one under /user/ and hands it to the broker on a channel that this
+                // class does not see, so what is checked here is not what the broker gets.
+                // An UNSUBSCRIBE goes by the id of the subscription and names no destination.
+                if (accessor.getMessageType() == SimpMessageType.SUBSCRIBE
+                        && (destination == null || !destination.startsWith("/topic/"))) {
+                    throw refused(accessor, "a subscription names a destination under /topic/");
+                }
                 // The broker holds a pattern against every topic the server pushes to, in the
                 // thread that pushes, and a pattern may contain a regular expression. A bad one
                 // stops the pushes for everyone, and the Kafka consumer behind them.
-                if (TOPIC_MATCHER.isPattern(accessor.getDestination())) {
+                if (TOPIC_MATCHER.isPattern(destination)) {
                     throw refused(accessor, "a subscription names one topic, not a pattern");
                 }
             }
