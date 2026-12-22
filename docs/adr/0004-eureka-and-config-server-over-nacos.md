@@ -38,7 +38,7 @@ team that already runs Nacos, the right call would be to keep it.
 ## Consequences
 
 - Two servers to run where there was one. Accepted deliberately.
-- Verified after the migration (`f2a017c`): 11-module `verify` green; 7 services registered in
+- Verified after the migration (`2ece421`): 11-module `verify` green; 7 services registered in
   Eureka within ~10 s; gateway register -> login -> reserve returns 200 and internal endpoints
   still 403; the oversell k6 run reproduces exactly 100/2000 successes with 0 errors.
   *Correction, 2026-11-12:* "internal endpoints still 403" was checked with the plain path only.

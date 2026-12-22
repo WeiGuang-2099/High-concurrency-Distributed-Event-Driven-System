@@ -33,7 +33,7 @@ a relay publish it afterwards.
   timer (no point scheduling a release for a reservation that may roll back).
 - `OutboxRelay` claims a batch, publishes, and stamps `sent_at` only once the broker acknowledges.
   Claim-publish-mark is deliberately three steps: holding the row lock across the Kafka round trip
-  would put a network call inside a transaction, which is the mistake `ebf22d1` already fixed once
+  would put a network call inside a transaction, which is the mistake `24b417e` already fixed once
   on the payment path.
 - A claim older than the stale window is retaken, so a relay that dies mid-publish does not strand
   its batch. Same role as `XCLAIM` on the bid outbox.
@@ -42,11 +42,11 @@ a relay publish it afterwards.
 
 - **Delivery is at-least-once**, like every other publisher here: a crash between the send and the
   `sent_at` stamp republishes the row. Harmless, because the event id travels with the event and
-  consumers dedupe on it (`bid.event_id`'s unique key, the read model as of `6e58e88`).
+  consumers dedupe on it (`bid.event_id`'s unique key, the read model as of `1684a15`).
 - **The relay must rebuild the concrete event**, not ship the stored JSON. The payload carries no
   type information, so the row also stores `payload_class`. Publishing the raw string would set the
   consumers' `__TypeId__` header to `java.lang.String` and every listener would skip the event —
-  the exact failure mode of `5faea68`. Deserializing to `BaseEvent` would be worse: it compiles,
+  the exact failure mode of `a4aac0b`. Deserializing to `BaseEvent` would be worse: it compiles,
   publishes, and silently drops every subtype field. `Class.forName` on a stored value is limited
   to the event package.
 - **Events are now delayed by up to one poll interval** (1 s) rather than being sent at commit

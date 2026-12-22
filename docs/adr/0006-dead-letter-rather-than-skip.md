@@ -25,11 +25,11 @@ exception means the recoverer never runs. The DLT existed and was unreachable.
 The variants found:
 
 - Four event-store projections (`bid_history`, `auction_summary`, `order_timeline`,
-  `stock_movements`) — catch-log-ack. Fixed in `382dba2`.
+  `stock_movements`) — catch-log-ack. Fixed in `181b98f`.
 - `notification-service` — no recoverer on its error handler at all, so spring-kafka retried three
   times and then skipped. Not merely a lost WebSocket push: the OUTBID and AUCTION_SETTLED branches
-  persist a user-facing `Notification` row. Fixed in `ee51241`.
-- `EventStoreConsumer` — the same shape, fixed earlier in `bed8653`. Its four neighbours kept the
+  persist a user-facing `Notification` row. Fixed in `69f44a2`.
+- `EventStoreConsumer` — the same shape, fixed earlier in `a430799`. Its four neighbours kept the
   original bug for three more months.
 
 ## Decision
@@ -60,6 +60,6 @@ Corollaries:
 - Enforced by `ProjectionErrorHandlingTest` — for each projection, a repository failure must
   propagate and must not ack. The four failure cases fail against the previous code, so the test
   would catch a regression to the old shape.
-- **The lesson worth keeping:** this bug was fixed once, in `bed8653`, and the fix was not applied
+- **The lesson worth keeping:** this bug was fixed once, in `a430799`, and the fix was not applied
   to the four listeners sitting in the same package doing the same thing. Fixing an instance is not
   fixing the class of bug; the next step after any real defect is to grep for its shape.

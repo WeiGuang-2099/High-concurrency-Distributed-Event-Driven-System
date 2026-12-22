@@ -38,7 +38,7 @@ which is the failure mode the pattern exists to prevent.
 
 Delivery is therefore at-least-once, so **event ids are derived from the stream entry id**
 (`<entry-id>:placed`, `<entry-id>:outbid`) rather than freshly generated. A replay must carry the
-id consumers already dedupe on: the `bid.event_id` unique key, and the read model as of `6e58e88`.
+id consumers already dedupe on: the `bid.event_id` unique key, and the read model as of `1684a15`.
 A random UUID per attempt would have turned every retry into a duplicate bid.
 
 ## Consequences

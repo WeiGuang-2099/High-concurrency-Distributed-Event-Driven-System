@@ -51,5 +51,5 @@ Make both participants idempotent, because a retried saga will re-run them:
   scheduler retry, rather than reporting a compensation failure that hides the real cause.
 - Removing `seata-all` broke `auction-common`'s compilation, because it had been supplying
   `spring-web` and `spring-context` transitively. Only the first was replaced, and the missing
-  `spring-context` went unnoticed for ten days — see `d3b1782`. A dependency removed from a pom
+  `spring-context` went unnoticed for ten days — see `1d20db7`. A dependency removed from a pom
   is not the same as a dependency that was never needed.
