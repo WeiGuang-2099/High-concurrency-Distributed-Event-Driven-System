@@ -3,6 +3,8 @@ import SockJS from 'sockjs-client';
 import { TOKEN_STORAGE_KEY } from '@/api/client';
 import { demoPush } from '@/demo/push';
 import { IS_DEMO } from '@/lib/demo';
+import { decodeJwt, isJwtExpired } from '@/lib/jwt';
+import { queryClient } from '@/lib/queryClient';
 
 /**
  * STOMP over SockJS client singleton.
@@ -28,12 +30,11 @@ class WebSocketManager implements PushClient {
   private client: Client | null = null;
   private subscriptions = new Map<string, StompSubscription>();
   private handlers = new Map<string, Set<MessageHandler>>();
-  private reconnectAttempts = 0;
-  private maxReconnectAttempts = 10;
   private reconnectInterval = 5000;
 
   /**
-   * Establish a STOMP connection using the token from localStorage.
+   * Establish a STOMP connection using the token from localStorage, and a new one whenever it
+   * closes, however long that takes. This ends with deactivate() or when the token expires.
    */
   connect(token: string): Promise<void> {
     return new Promise((resolve, reject) => {
@@ -46,6 +47,10 @@ class WebSocketManager implements PushClient {
       const wsBaseUrl = import.meta.env.VITE_WS_BASE_URL || '';
       const wsUrl = `${wsBaseUrl}/ws/notifications`;
 
+      // Set once a connection, or an attempt at one, has ended. The broker keeps nothing for a
+      // client that is away, so whatever it pushed since then never arrives.
+      let wasDown = false;
+
       this.client = new Client({
         // The session id is part of the URL, and whoever knows the id of an open session can
         // take the session over. sockjs-client would make one of 8 characters.
@@ -57,12 +62,27 @@ class WebSocketManager implements PushClient {
         heartbeatIncoming: 10000,
         heartbeatOutgoing: 10000,
 
+        beforeConnect: (client) => {
+          // The server refuses an expired token every time. The session is over: the next call
+          // to the API gets a 401, which leads to the sign-in page.
+          const claims = decodeJwt(token);
+          if (claims && isJwtExpired(claims)) {
+            void client.deactivate();
+          }
+        },
+
         onConnect: () => {
-          this.reconnectAttempts = 0;
-          // Re-subscribe to all active topics.
+          // A new connection has no subscriptions yet. The ones still listed here went with
+          // the connection they were made on.
+          this.subscriptions.clear();
           this.handlers.forEach((handlerSet, destination) => {
             this.subscribeInternal(destination, handlerSet);
           });
+          // Read again what is on screen, now that the changes after this will be pushed. What
+          // is only cached counts as outdated and is read when a page shows it.
+          if (wasDown) {
+            queryClient.invalidateQueries();
+          }
           resolve();
         },
 
@@ -72,13 +92,7 @@ class WebSocketManager implements PushClient {
         },
 
         onWebSocketClose: () => {
-          this.reconnectAttempts++;
-          if (this.reconnectAttempts > this.maxReconnectAttempts) {
-            console.warn(
-              `[WS] Max reconnect attempts (${this.maxReconnectAttempts}) reached, giving up.`,
-            );
-            this.deactivate();
-          }
+          wasDown = true;
         },
 
         onWebSocketError: (event) => {

@@ -18,7 +18,8 @@ export default function OrderPayPage() {
   const {
     data: order,
     isLoading,
-    isError,
+    // There is nothing to show. An order that only could not be read again stays on screen.
+    isLoadingError,
   } = useQuery({
     queryKey: ['order', id],
     queryFn: () => getOrder(id!),
@@ -43,7 +44,7 @@ export default function OrderPayPage() {
     },
   });
 
-  if (isError) {
+  if (isLoadingError) {
     return (
       <div className="page">
         <div className="notice notice--alert">
