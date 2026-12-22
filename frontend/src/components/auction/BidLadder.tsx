@@ -23,8 +23,8 @@ interface BidLadderProps {
 
 /** A bidder is known to the room by paddle number, which is their account id. */
 function paddleLabel(bid: BidHistoryItem, myUserId: number | undefined, top: boolean): string {
-  // A bid that arrived over the socket has no paddle number until the list is re-read, a
-  // moment later. The rung shows its amount meanwhile; a stand-in label would only flicker.
+  // A bid that arrived over the socket has no paddle number until the list has it, a moment
+  // later. The rung shows its amount meanwhile; a stand-in label would only flicker.
   if (!bid.bidderId) return '';
   if (bid.bidderId === myUserId) {
     return top ? `Paddle ${bid.bidderId}, that is you` : `Paddle ${bid.bidderId}, you`;
