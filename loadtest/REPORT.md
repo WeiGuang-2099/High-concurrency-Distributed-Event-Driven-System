@@ -219,7 +219,7 @@ re-measured **in the same session, on the same machine state**, by stashing the 
 
 | build | runs | bids/s |
 |---|---|---|
-| baseline (no outbox, `6e58e88`) | 2 | 2,512 / 3,004 |
+| baseline (no outbox, `1684a15`) | 2 | 2,512 / 3,004 |
 | outbox | 3 | 2,425 / 2,657 / 2,675 |
 
 The two ranges overlap: **the outbox's cost is below this machine's run-to-run noise** (the

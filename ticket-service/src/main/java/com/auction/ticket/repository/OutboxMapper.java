@@ -14,7 +14,7 @@ public interface OutboxMapper extends BaseMapper<OutboxEvent> {
     /**
      * Takes ownership of up to {@code limit} unsent rows. Claiming in its own short
      * statement (rather than holding a row lock while publishing) keeps the Kafka round
-     * trip out of the transaction -- the mistake ebf22d1 already fixed once on the
+     * trip out of the transaction -- the mistake 24b417e already fixed once on the
      * payment path. A claim older than {@code staleBefore} is retaken, which is how a
      * relay that died mid-publish gets its batch picked up by someone else.
      */
