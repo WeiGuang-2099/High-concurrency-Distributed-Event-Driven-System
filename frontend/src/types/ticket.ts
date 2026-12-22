@@ -37,31 +37,13 @@ export interface ReserveResponse {
 }
 
 /**
- * WebSocket push: ticket stock changes.
- * Destination: /topic/ticket/{eventId}/reserved
+ * WebSocket push from notification-service: the stock of a ticket type moved.
+ * Destinations: /topic/ticket/{eventId}/reserved, /topic/ticket/{eventId}/released
+ *
+ * Everyone signed in can listen to these, so a message does not say whose reservation it was.
  */
-export interface StockReservedEvent {
-  reservationId: number;
+export interface TicketStockMessage {
   ticketEventId: number;
   ticketType: string;
   quantity: number;
-  userId: number;
-}
-
-/**
- * Destination: /topic/ticket/{eventId}/released
- */
-export interface StockReleasedEvent {
-  reservationId: number;
-  ticketEventId: number;
-  ticketType: string;
-  quantity: number;
-}
-
-/**
- * Destination: /topic/ticket/confirmed
- */
-export interface StockConfirmedEvent {
-  reservationId: number;
-  userId: number;
 }

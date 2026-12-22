@@ -47,7 +47,9 @@ class WebSocketManager implements PushClient {
       const wsUrl = `${wsBaseUrl}/ws/notifications`;
 
       this.client = new Client({
-        webSocketFactory: () => new SockJS(wsUrl),
+        // The session id is part of the URL, and whoever knows the id of an open session can
+        // take the session over. sockjs-client would make one of 8 characters.
+        webSocketFactory: () => new SockJS(wsUrl, undefined, { sessionId: 32 }),
         connectHeaders: {
           Authorization: `Bearer ${token}`,
         },

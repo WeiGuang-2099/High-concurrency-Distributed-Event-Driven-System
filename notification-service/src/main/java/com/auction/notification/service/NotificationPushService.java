@@ -41,7 +41,7 @@ public class NotificationPushService {
      * Push a ticket-related notification to all subscribers of a ticket event.
      */
     public void pushToTicket(Long eventId, String suffix, Object payload) {
-        String destination = "/topic/ticket/" + (eventId != null ? eventId + "/" : "") + suffix;
+        String destination = "/topic/ticket/" + eventId + "/" + suffix;
         messagingTemplate.convertAndSend(destination, payload);
         log.debug("Pushed ticket notification to {}: {}", destination, payload);
     }

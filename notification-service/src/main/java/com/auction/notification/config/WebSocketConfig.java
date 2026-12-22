@@ -19,10 +19,10 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
 
     @Override
     public void configureMessageBroker(MessageBrokerRegistry config) {
-        // Clients subscribe to destinations prefixed with /topic
+        // Clients subscribe to destinations under /topic/ and do nothing else. There is no
+        // @MessageMapping to send to, and WebSocketAuthInterceptor refuses a message from a client
+        // and a subscription to any other destination.
         config.enableSimpleBroker("/topic");
-        // Messages from clients prefixed with /app are routed to @MessageMapping methods
-        config.setApplicationDestinationPrefixes("/app");
     }
 
     @Override
@@ -35,7 +35,7 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
 
     @Override
     public void configureClientInboundChannel(ChannelRegistration registration) {
-        // Intercept STOMP CONNECT frames to validate JWT
+        // Every frame a client sends is checked here, the ones that open a session included
         registration.interceptors(webSocketAuthInterceptor);
     }
 }
